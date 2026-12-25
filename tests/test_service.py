@@ -91,6 +91,13 @@ def test_failed_training_keeps_existing_models_and_leaves_no_partials(service, b
     assert list((service.library.root / "datasets").iterdir()) == datasets
 
 
+def test_deleting_a_recording_during_training_keeps_the_finished_model(service, library):
+    recording = library.list_recordings("Kevin")[0]
+    model = service.train("Kevin", progress=lambda message: library.delete_recording(recording.id))
+    assert model.dataset_id is None
+    assert library.list_models("Kevin") == [model]
+
+
 def test_training_preflight(service, library, backend):
     with pytest.raises(NotFound):
         service.train("Nobody")

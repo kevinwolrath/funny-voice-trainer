@@ -1,0 +1,155 @@
+"""Command line front end. All behaviour lives in the shared library and service."""
+
+import argparse
+import json
+import sys
+from collections.abc import Iterable, Sequence
+from dataclasses import asdict
+
+from .backends import VoiceBackend
+from .errors import ApprovalRequired, BackendUnavailable, ConflictError, InvalidInput, NotFound, VoiceError
+from .library import DEFAULT_MOODS, VoiceLibrary
+from .service import DEVICES, VoiceService
+
+_EXIT_CODES = {InvalidInput: 2, ConflictError: 2, NotFound: 3, BackendUnavailable: 4, ApprovalRequired: 5}
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="voice.py",
+        description="Record, train and speak with family voices. Everything stays on this computer.",
+        epilog="Exit codes: 0 success, 1 failure, 2 invalid input, 3 not found, 4 no TTS engine, 5 approval required.",
+    )
+    parser.add_argument("--data-dir", help="data directory (default: FUNNY_VOICE_DATA_ROOT or the project's data/)")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+
+    def command(name: str, help: str, speaker: bool = True) -> argparse.ArgumentParser:
+        sub = commands.add_parser(name, help=help, description=help)
+        if speaker:
+            sub.add_argument("--speaker", required=True, help="any name, e.g. Kevin")
+        return sub
+
+    add = command("add", "add a labelled recording, creating the speaker if new")
+    add.add_argument("--mood", required=True, help=f"{', '.join(DEFAULT_MOODS)}, or your own label")
+    add.add_argument("--file", required=True, help="WAV, or any common format if ffmpeg is installed")
+    add.add_argument("--text", required=True, help="the exact words spoken")
+    add.add_argument("--consent", action="store_true", help="confirm the speaker, and a parent for a minor, agrees")
+
+    listing = command("list", "show speakers, samples per mood and models", speaker=False)
+    listing.add_argument("--speaker", help="show only this speaker, with each recording")
+    listing.add_argument("--json", action="store_true", help="machine-readable output including recordings")
+
+    train = command("train", "train a new model version on all of a speaker's recordings")
+    train.add_argument("--device", choices=DEVICES, default="local")
+    train.add_argument("--budget", type=float, help="maximum US dollars for a runpod run")
+
+    speak = command("speak", "say something new in a trained voice")
+    speak.add_argument("--mood", required=True)
+    speak.add_argument("--text", required=True)
+    speak.add_argument("--output", help="WAV file to write (default: a new file in the data directory)")
+    speak.add_argument("--model-version", type=int, help="default: latest")
+    speak.add_argument("--overwrite", action="store_true", help="replace an existing output file")
+
+    export = command("export", "write a labelled dataset into the data directory", speaker=False)
+    export.add_argument("--speaker", action="append", help="repeat for several speakers (default: everyone)")
+
+    command("consent", "record that the speaker, and a parent for a minor, agrees")
+    rename = command("rename-speaker", "rename a speaker, keeping their recordings")
+    rename.add_argument("--to", required=True, help="new name")
+    delete = command("delete-recording", "delete one recording", speaker=False)
+    delete.add_argument("--id", required=True, help="recording ID shown by list --speaker")
+    remove = command("delete-speaker", "delete a speaker and all their recordings, models and speech")
+    remove.add_argument("--yes", action="store_true", help="confirm permanent deletion")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None, *, backends: Iterable[VoiceBackend] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):  # Windows consoles may lack characters used in names.
+            stream.reconfigure(errors="replace")
+    args = build_parser().parse_args(argv)
+    try:
+        _run(args, VoiceService(VoiceLibrary(args.data_dir), backends))
+        return 0
+    except VoiceError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return _EXIT_CODES.get(type(error), 1)
+    except OSError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Cancelled.", file=sys.stderr)
+        return 130
+
+
+def _run(args: argparse.Namespace, service: VoiceService) -> None:
+    library = service.library
+    if args.command == "add":
+        recording = library.add_recording(args.speaker, args.mood, args.file, args.text, consent=args.consent)
+        print(f"Added {recording.mood} recording {recording.id} for {recording.speaker} ({recording.duration:.1f}s).")
+        if not library.get_speaker(args.speaker).consent_at:
+            print(
+                f"note: consent is not recorded for {recording.speaker}. Once the speaker agrees (and a parent,"
+                " for a minor), run the consent command.",
+                file=sys.stderr,
+            )
+    elif args.command == "list":
+        _list(args, library)
+    elif args.command == "train":
+        model = service.train(
+            args.speaker, device=args.device, budget=args.budget, progress=lambda m: print(m, file=sys.stderr)
+        )
+        print(f"Trained {model.speaker} v{model.version}: {', '.join(model.moods)}.")
+    elif args.command == "speak":
+        output = service.speak(
+            args.speaker, args.mood, args.text, args.output, version=args.model_version, overwrite=args.overwrite
+        )
+        print(f"Saved {output}")
+    elif args.command == "export":
+        dataset = library.export_dataset(args.speaker)
+        print(f"Exported {dataset.count} recordings to {dataset.path}")
+    elif args.command == "consent":
+        print(f"Consent recorded for {library.confirm_consent(args.speaker).name}.")
+    elif args.command == "rename-speaker":
+        print(f"Renamed to {library.rename_speaker(args.speaker, args.to).name}.")
+    elif args.command == "delete-recording":
+        library.delete_recording(args.id)
+        print("Recording deleted. Models already trained on it are unchanged.")
+    elif args.command == "delete-speaker":
+        speaker = library.get_speaker(args.speaker)
+        if not args.yes:
+            raise InvalidInput(f"This permanently deletes everything for {speaker.name}. Add --yes to confirm.")
+        library.delete_speaker(args.speaker)
+        print(f"Deleted {speaker.name}.")
+
+
+def _list(args: argparse.Namespace, library: VoiceLibrary) -> None:
+    summaries = library.summary()
+    if args.speaker:
+        wanted = library.get_speaker(args.speaker).id
+        summaries = [s for s in summaries if s.speaker.id == wanted]
+    if args.json:
+        speakers = [
+            {
+                **asdict(s.speaker),
+                "count": s.count,
+                "duration": s.duration,
+                "moods": {mood: asdict(stats) for mood, stats in s.moods.items()},
+                "recordings": [asdict(r) for r in library.list_recordings(s.speaker.name)],
+                "models": [asdict(m) for m in library.list_models(s.speaker.name)],
+            }
+            for s in summaries
+        ]
+        print(json.dumps({"data_root": str(library.root), "speakers": speakers}, indent=2, default=str))
+        return
+    if not summaries:
+        print("No speakers yet. Use the add command to create one.")
+    for s in summaries:
+        models = library.list_models(s.speaker.name)
+        trained = f"model v{models[-1].version}" if models else "not trained"
+        print(f"{s.speaker.name}: {s.count} recordings, {s.duration:.1f}s, {trained}")
+        for mood, stats in s.moods.items():
+            print(f"  {mood:<12} {stats.count:>4}  {stats.duration:>7.1f}s")
+        if args.speaker:
+            for r in library.list_recordings(s.speaker.name):
+                print(f"  {r.id}  {r.mood}: {r.text}")

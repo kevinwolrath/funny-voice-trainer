@@ -1,0 +1,64 @@
+"""Audio validation and conversion."""
+
+import shutil
+import subprocess
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+
+from .errors import InvalidInput
+
+# Containers accepted from ffmpeg. Excludes playlist formats, which can reference other files.
+_FORMATS = "wav,w64,aiff,mp3,flac,ogg,aac,mov,mp4,m4a,matroska,webm,caf,asf,amr"
+
+
+@dataclass(frozen=True)
+class AudioInfo:
+    duration: float
+    sample_rate: int
+    channels: int
+
+
+def inspect_wav(path: Path) -> AudioInfo:
+    """Fully read a PCM WAV. Raises wave.Error or EOFError if it is not one."""
+    with wave.open(str(path), "rb") as wav:
+        expected, rate, channels = wav.getnframes(), wav.getframerate(), wav.getnchannels()
+        frame_size = channels * wav.getsampwidth()
+        size = 0
+        while chunk := wav.readframes(65536):
+            size += len(chunk)
+    if not expected or not rate:
+        raise InvalidInput("The audio file contains no sound.")
+    if size != expected * frame_size:
+        raise InvalidInput("The WAV file is truncated or corrupt.")
+    return AudioInfo(expected / rate, rate, channels)
+
+
+def normalise_to_wav(source: Path, target: Path) -> AudioInfo:
+    """Write ``source`` to ``target`` as PCM WAV. PCM WAV input is copied unchanged."""
+    shutil.copyfile(source, target)
+    try:
+        return inspect_wav(target)
+    except (wave.Error, EOFError):
+        pass  # Not PCM WAV: let ffmpeg try.
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise InvalidInput(
+            f"{source.name} is not a PCM WAV file. Install ffmpeg to import other formats, or convert it to WAV first."
+        )
+    result = subprocess.run(
+        [
+            ffmpeg, "-nostdin", "-v", "error", "-y",
+            "-protocol_whitelist", "file", "-format_whitelist", _FORMATS,
+            "-i", str(source.resolve()),
+            "-map", "0:a:0", "-c:a", "pcm_s16le", "-f", "wav", str(target),
+        ],
+        capture_output=True,
+    )
+    try:
+        if result.returncode == 0:
+            return inspect_wav(target)
+    except (wave.Error, EOFError):
+        pass
+    raise InvalidInput(f"{source.name} could not be decoded as audio.")

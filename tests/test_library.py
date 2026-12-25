@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import wave
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -226,3 +227,11 @@ def test_library_can_be_moved(library, data_root, tmp_path, make_wav):
     copy = VoiceLibrary(moved)
     (recording,) = copy.list_recordings("Kevin")
     assert copy.audio_path(recording).is_file()
+
+
+def test_concurrent_adds_share_one_new_profile(library, make_wav):
+    files = [make_wav(f"{i}.wav", 200 + 40 * i) for i in range(12)]
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(lambda f: library.add_recording("Kevin", "happy", f, f.name), files))
+    assert [s.name for s in library.list_speakers()] == ["Kevin"]
+    assert len(library.list_recordings("Kevin")) == 12
