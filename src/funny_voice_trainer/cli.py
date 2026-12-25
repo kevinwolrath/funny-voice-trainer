@@ -8,6 +8,7 @@ from dataclasses import asdict
 
 from .backends import VoiceBackend
 from .errors import ApprovalRequired, BackendUnavailable, ConflictError, InvalidInput, NotFound, VoiceError
+from .importer import import_folder
 from .library import DEFAULT_MOODS, VoiceLibrary
 from .service import DEVICES, VoiceService
 
@@ -17,7 +18,7 @@ _EXIT_CODES = {InvalidInput: 2, ConflictError: 2, NotFound: 3, BackendUnavailabl
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="voice.py",
-        description="Record, train and speak with family voices. Everything stays on this computer.",
+        description="Record, train and speak with family voices. Everything stays on this computer unless you approve a RunPod run.",
         epilog="Exit codes: 0 success, 1 failure, 2 invalid input, 3 not found, 4 no TTS engine, 5 approval required.",
     )
     parser.add_argument("--data-dir", help="data directory (default: FUNNY_VOICE_DATA_ROOT or the project's data/)")
@@ -35,6 +36,13 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--text", required=True, help="the exact words spoken")
     add.add_argument("--consent", action="store_true", help="confirm the speaker, and a parent for a minor, agrees")
 
+    bulk = command("import", "add a whole folder of recordings listed in a CSV file", speaker=False)
+    bulk.add_argument("--folder", required=True, help="folder holding the audio files and one CSV")
+    bulk.add_argument("--csv", help="which CSV to use, if the folder has several or it is elsewhere")
+    bulk.add_argument("--speaker", help="used where the CSV gives no speaker")
+    bulk.add_argument("--mood", help="used where the CSV gives no mood")
+    bulk.add_argument("--consent", action="store_true", help="confirm every speaker, and a parent for a minor, agrees")
+
     listing = command("list", "show speakers, samples per mood and models", speaker=False)
     listing.add_argument("--speaker", help="show only this speaker, with each recording")
     listing.add_argument("--json", action="store_true", help="machine-readable output including recordings")
@@ -42,6 +50,15 @@ def build_parser() -> argparse.ArgumentParser:
     train = command("train", "train a new model version on all of a speaker's recordings")
     train.add_argument("--device", choices=DEVICES, default="local")
     train.add_argument("--budget", type=float, help="maximum US dollars for a runpod run")
+
+    train.add_argument("--steps", type=int, help="training steps; more takes longer (default: chosen for the device)")
+    train.add_argument(
+        "--approve-cloud", action="store_true", help="agree to upload these recordings to RunPod and spend up to --budget"
+    )
+
+    web = command("web", "open the website on this computer", speaker=False)
+    web.add_argument("--port", type=int, default=8000)
+    web.add_argument("--no-browser", action="store_true", help="do not open a browser window")
 
     speak = command("speak", "say something new in a trained voice")
     speak.add_argument("--mood", required=True)
@@ -52,6 +69,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     export = command("export", "write a labelled dataset into the data directory", speaker=False)
     export.add_argument("--speaker", action="append", help="repeat for several speakers (default: everyone)")
+
+    cleanup = command("cloud-cleanup", "find rented RunPod computers left over from training", speaker=False)
+    cleanup.add_argument("--yes", action="store_true", help="delete them; this stops any training still using them")
 
     command("consent", "record that the speaker, and a parent for a minor, agrees")
     rename = command("rename-speaker", "rename a speaker, keeping their recordings")
@@ -93,13 +113,46 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
                 " for a minor), run the consent command.",
                 file=sys.stderr,
             )
+    elif args.command == "import":
+        report = import_folder(
+            library, args.folder, args.csv, speaker=args.speaker, mood=args.mood, consent=args.consent
+        )
+        print(f"Added {len(report.added)} recordings; {report.already_present} were already in the library.")
+        for problem in report.problems:
+            print(f"  line {problem.row}, {problem.file or '(no file)'}: {problem.reason}", file=sys.stderr)
+        if report.problems:
+            raise InvalidInput(f"{len(report.problems)} rows were not imported. Fix them and import again.")
+    elif args.command == "cloud-cleanup":
+        from .runpod import RunPodBackend
+
+        cloud = RunPodBackend()
+        pods = cloud.leftovers()
+        for pod in pods:
+            if args.yes:
+                cloud.terminate(pod["id"])
+            print(f"{'Deleted' if args.yes else 'Found'} {pod['id']} ({pod['status']}, US${pod['cost']:.2f} an hour)")
+        if not pods:
+            print("No rented computers are left over.")
+        elif not args.yes:
+            print("Run again with --yes to delete them.")
     elif args.command == "list":
         _list(args, library)
     elif args.command == "train":
         model = service.train(
-            args.speaker, device=args.device, budget=args.budget, progress=lambda m: print(m, file=sys.stderr)
+            args.speaker,
+            device=args.device,
+            budget=args.budget,
+            approved=args.approve_cloud,
+            steps=args.steps,
+            progress=lambda message: print(message, file=sys.stderr),
         )
         print(f"Trained {model.speaker} v{model.version}: {', '.join(model.moods)}.")
+    elif args.command == "web":
+        try:
+            from .web import serve
+        except ImportError as error:
+            raise BackendUnavailable(f'The website needs: pip install -e ".[web]" ({error})') from error
+        serve(library, args.port, not args.no_browser, service.backends)
     elif args.command == "speak":
         output = service.speak(
             args.speaker, args.mood, args.text, args.output, version=args.model_version, overwrite=args.overwrite

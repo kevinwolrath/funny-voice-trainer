@@ -16,6 +16,11 @@ class TrainingJob:
     """Empty directory; everything written here becomes the saved model."""
     device: str
     progress: Callable[[str], None]
+    """Call often: it raises to stop the job when the user cancels."""
+    steps: int | None = None
+    """Training steps, or None for the engine's default."""
+    budget: float | None = None
+    """Spending limit in US dollars; set only for approved cloud jobs."""
 
 
 @dataclass(frozen=True)
@@ -44,6 +49,10 @@ class VoiceBackend(ABC):
     def check_ready(self) -> None:
         """Raise BackendUnavailable if dependencies or hardware are missing."""
 
+    def quote(self, budget: float) -> dict:
+        """Cloud engines only: hardware, hourly price and time limit within ``budget``."""
+        return {}
+
     @abstractmethod
     def train(self, job: TrainingJob) -> TrainingResult: ...
 
@@ -52,5 +61,8 @@ class VoiceBackend(ABC):
 
 
 def default_backends() -> list[VoiceBackend]:
-    """Installed engines in order of preference. Ticket #3 adds the first one."""
-    return []
+    """Installed engines in order of preference; empty without the ``speech`` extra."""
+    from .engines import SpeechT5Backend, speech_installed
+    from .runpod import RunPodBackend
+
+    return [SpeechT5Backend(), RunPodBackend()] if speech_installed() else []

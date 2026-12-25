@@ -1,0 +1,207 @@
+"""REQ-01/02/07/08/09/10/11/13/14/16: website API over the shared library."""
+
+import shutil
+import subprocess
+import threading
+import time
+import wave
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from funny_voice_trainer import VoiceLibrary  # noqa: E402
+from funny_voice_trainer.web import create_app  # noqa: E402
+
+from test_service import RecordingBackend  # noqa: E402
+
+
+class CloudDouble(RecordingBackend):
+    devices = ("local", "runpod")
+
+    def quote(self, budget):
+        return {"gpu": "Test GPU", "price_per_hour": 0.5, "max_minutes": 60}
+
+
+@pytest.fixture
+def backend():
+    return CloudDouble()
+
+
+@pytest.fixture
+def client(library, backend):
+    with TestClient(create_app(library, [backend]), base_url="http://localhost:8000") as client:
+        yield client
+
+
+def add(client, path, speaker="Uncle Bob", mood="angry", text="Clean your bedroom!", **extra):
+    with path.open("rb") as file:
+        return client.post(
+            "/api/recordings", data={"speaker": speaker, "mood": mood, "text": text, **extra}, files={"file": file}
+        )
+
+
+def wait(client):
+    for _ in range(200):
+        job = client.get("/api/state").json()["job"]
+        if job["status"] != "running":
+            return job
+        time.sleep(0.02)
+    raise AssertionError("training did not finish")
+
+
+def test_web_and_python_share_the_library(client, library, data_root, make_wav):
+    source = make_wav("a.wav", 200)
+    added = add(client, source)
+    assert added.status_code == 201
+    (recording,) = VoiceLibrary(data_root).list_recordings("Uncle Bob")
+    assert (recording.mood, recording.text) == ("angry", "Clean your bedroom!")
+    assert client.get(f"/api/recordings/{recording.id}/audio").content == source.read_bytes()
+
+    library.add_recording("Kevin", "sad", make_wav("b.wav", 300), "From Python")
+    speakers = client.get("/api/state").json()["speakers"]
+    assert [s["name"] for s in speakers] == ["Kevin", "Uncle Bob"]
+    assert (speakers[0]["moods"]["sad"]["count"], speakers[0]["moods"]["happy"]["count"]) == (1, 0)
+
+    assert client.delete(f"/api/recordings/{recording.id}").status_code == 200
+    assert library.list_recordings("Uncle Bob") == []
+
+
+def test_invalid_recordings_are_rejected_with_a_message(client, library, make_wav, tmp_path):
+    fake = tmp_path / "x.wav"
+    fake.write_bytes(b"nope")
+    for response in (add(client, fake), add(client, make_wav(), text="  "), add(client, make_wav(), speaker=" ")):
+        assert response.status_code == 422
+    assert "error" in add(client, fake).json()
+    assert library.list_speakers() == []
+
+
+def test_consent_is_a_reminder_not_a_gate(client, make_wav):
+    assert add(client, make_wav("a.wav", 200)).status_code == 201
+    assert client.get("/api/state").json()["speakers"][0]["consent"] is False
+    assert client.post("/api/train", json={"speaker": "Uncle Bob"}).status_code == 202
+    assert wait(client)["status"] == "done"
+    assert client.post("/api/speakers/consent", json={"speaker": "Uncle Bob"}).status_code == 200
+    assert client.get("/api/state").json()["speakers"][0]["consent"] is True
+
+
+def test_train_then_speak(client, backend, make_wav):
+    add(client, make_wav())
+    client.post("/api/train", json={"speaker": "Uncle Bob"})
+    job = wait(client)
+    assert (job["status"], job["version"], job["messages"]) == ("done", 1, ["halfway"])
+    spoken = client.post("/api/speak", json={"speaker": "Uncle Bob", "mood": "angry", "text": "I pooped my pants!"})
+    assert backend.requests[-1].text == "I pooped my pants!"
+    with wave.open(BytesIO(client.get(spoken.json()["url"]).content)) as wav:
+        assert wav.getnframes() > 0
+    wrong = client.post("/api/speak", json={"speaker": "Uncle Bob", "mood": "sad", "text": "Hi"})
+    assert wrong.status_code == 422
+
+
+def test_failed_training_is_reported(client, backend, make_wav):
+    add(client, make_wav())
+    backend.fail = True
+    client.post("/api/train", json={"speaker": "Uncle Bob"})
+    job = wait(client)
+    assert job["status"] == "failed" and "out of memory" in job["error"]
+
+
+def test_only_one_job_and_it_can_be_stopped(client, backend, library, make_wav, monkeypatch):
+    add(client, make_wav())
+    started, release = threading.Event(), threading.Event()
+
+    def slow(job):
+        started.set()
+        release.wait(5)
+        job.progress("checking")
+        raise AssertionError("should have been cancelled")
+
+    monkeypatch.setattr(backend, "train", slow)
+    client.post("/api/train", json={"speaker": "Uncle Bob"})
+    assert started.wait(5)
+    assert client.post("/api/train", json={"speaker": "Uncle Bob"}).status_code == 409
+    assert client.post("/api/speak", json={"speaker": "Uncle Bob", "mood": "angry", "text": "Hi"}).status_code == 409
+    client.post("/api/train/cancel")
+    release.set()
+    assert wait(client)["status"] == "cancelled"
+    assert library.list_models() == []
+
+
+def test_cloud_needs_approval_and_budget(client, backend, make_wav):
+    add(client, make_wav())
+    request = {"speaker": "Uncle Bob", "device": "runpod", "budget": 2}
+    plan = client.post("/api/cloud-plan", json=request).json()
+    assert (plan["recordings"], plan["budget"], plan["gpu"]) == (1, 2, "Test GPU")
+    assert client.post("/api/train", json=request).status_code == 403
+    assert client.post("/api/train", json={**request, "budget": 9, "approved": True}).status_code == 422
+    assert backend.jobs == []
+    assert client.post("/api/train", json={**request, "approved": True}).status_code == 202
+    assert wait(client)["status"] == "done"
+
+
+def test_other_websites_cannot_use_the_api(client, library, make_wav):
+    add(client, make_wav())
+    evil = {"Origin": "https://evil.example"}
+    assert client.post("/api/speakers/delete", json={"speaker": "Uncle Bob"}, headers=evil).status_code == 403
+    assert client.post("/api/train/cancel", headers={"Origin": "http://localhost:9999"}).status_code == 403
+    assert client.get("/api/state", headers={"Host": "evil.example"}).status_code == 403
+    assert client.post("/api/train/cancel", headers={"Origin": "http://localhost:8000"}).status_code == 200
+    assert library.list_speakers()
+
+
+@pytest.mark.parametrize("path", ["../../voice_library.sqlite3", "%2e%2e/%2e%2e", "..%2f..%2fx"])
+def test_speech_urls_cannot_leave_the_library(client, path):
+    assert client.get(f"/api/speech/{path}").status_code in (403, 404)
+
+
+def _playwright_available():
+    if not shutil.which("node"):
+        return False
+    return subprocess.run(["node", "-e", "require('playwright')"], capture_output=True).returncode == 0
+
+
+@pytest.mark.skipif(not _playwright_available(), reason="node with playwright is not installed")
+def test_browser_flow(library, backend, make_wav, tmp_path):
+    """REQ-01/07: record, deny the microphone, upload, train and speak in Chromium."""
+    import socket
+
+    import uvicorn
+
+    library.add_recording("Kevin", "sad", make_wav("cli.wav", 250), "Added from Python")
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    folder = tmp_path / "clips"
+    folder.mkdir()
+    make_wav("clips/one.wav", 810)
+    make_wav("clips/two.wav", 820)
+    (folder / "details.csv").write_text(
+        "file,speaker,mood,text\none.wav,Folder Fred,sad,First\ntwo.wav,Folder Fred,happy,Second\nlost.wav,Folder Fred,sad,Third\n",
+        encoding="utf-8",
+    )
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(library, [backend]), host="127.0.0.1", port=port, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run)
+    thread.start()
+    try:
+        while not server.started:
+            time.sleep(0.02)
+        script = Path(__file__).parent / "browser" / "flow.cjs"
+        result = subprocess.run(
+            ["node", str(script), f"http://localhost:{port}", str(make_wav("upload.wav", 700)), str(tmp_path), str(folder)],
+            capture_output=True, text=True, timeout=90,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+    finally:
+        server.should_exit = True
+        thread.join()
+    recorded, uploaded = library.list_recordings("Zoë the Great")
+    assert (recorded.mood, uploaded.mood) == ("sarcastic", "grumpy robot")
+    assert recorded.duration > 0.5
+    assert [(r.mood, r.text) for r in library.list_recordings("Folder Fred")] == [("sad", "First"), ("happy", "Second")]
+    assert backend.requests[-1].text == "I pooped my pants!"

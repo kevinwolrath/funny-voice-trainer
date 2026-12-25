@@ -44,9 +44,9 @@ def normalise_to_wav(source: Path, target: Path) -> AudioInfo:
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
-        raise InvalidInput(
-            f"{source.name} is not a PCM WAV file. Install ffmpeg to import other formats, or convert it to WAV first."
-        )
+        if _convert_with_soundfile(source, target):
+            return inspect_wav(target)
+        raise InvalidInput(f"{source.name} could not be read. Install ffmpeg to import it, or convert it to WAV first.")
     result = subprocess.run(
         [
             ffmpeg, "-nostdin", "-v", "error", "-y",
@@ -62,3 +62,15 @@ def normalise_to_wav(source: Path, target: Path) -> AudioInfo:
     except (wave.Error, EOFError):
         pass
     raise InvalidInput(f"{source.name} could not be decoded as audio.")
+
+
+def _convert_with_soundfile(source: Path, target: Path) -> bool:
+    """Convert formats such as MP3, FLAC and OGG if the speech extra is installed."""
+    try:
+        import soundfile
+
+        audio, rate = soundfile.read(source, dtype="int16")
+        soundfile.write(target, audio, rate, format="WAV", subtype="PCM_16")
+    except (ImportError, OSError, RuntimeError):
+        return False
+    return True

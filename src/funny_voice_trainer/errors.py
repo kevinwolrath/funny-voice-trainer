@@ -27,3 +27,7 @@ class BackendUnavailable(VoiceError):
 
 class BackendError(VoiceError):
     """The TTS backend ran and failed."""
+
+
+class TrainingCancelled(VoiceError):
+    """The user stopped training."""

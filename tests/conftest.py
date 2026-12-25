@@ -1,6 +1,7 @@
 """Shared fixtures. All audio is synthesised tones: no personal recordings."""
 
 import math
+import os
 import struct
 import wave
 from pathlib import Path
@@ -8,6 +9,9 @@ from pathlib import Path
 import pytest
 
 from funny_voice_trainer import VoiceLibrary
+
+# The miniature model is fastest on one thread; more only compete with each other.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 
 @pytest.fixture(autouse=True)
@@ -44,3 +48,51 @@ def make_wav(tmp_path):
         return path
 
     return make
+
+
+@pytest.fixture(scope="session")
+def tiny_base_model(tmp_path_factory):
+    """A miniature, randomly initialised SpeechT5 with the real architecture.
+
+    It runs the genuine training and inference code without a download. It
+    cannot produce intelligible speech, so it says nothing about quality.
+    """
+    pytest.importorskip("torch")
+    pytest.importorskip("transformers")
+    import sentencepiece
+    from transformers import (
+        SpeechT5Config,
+        SpeechT5FeatureExtractor,
+        SpeechT5ForTextToSpeech,
+        SpeechT5HifiGan,
+        SpeechT5HifiGanConfig,
+        SpeechT5Tokenizer,
+    )
+
+    root = tmp_path_factory.mktemp("tiny-speecht5")
+    corpus = root / "corpus.txt"
+    corpus.write_text("abcdefghijklmnopqrstuvwxyz ABCDEFGHIJKLMNOPQRSTUVWXYZ .,!?'\n" * 20, encoding="utf-8")
+    sentencepiece.SentencePieceTrainer.train(
+        input=str(corpus), model_prefix=str(root / "spm"), model_type="char", vocab_size=62,
+        hard_vocab_limit=False, bos_id=0, pad_id=1, eos_id=2, unk_id=3, minloglevel=2,
+    )
+    tokenizer = SpeechT5Tokenizer(str(root / "spm.model"))
+    model = SpeechT5ForTextToSpeech(
+        SpeechT5Config(
+            vocab_size=len(tokenizer) + 2, hidden_size=32, encoder_layers=1, decoder_layers=1,
+            encoder_attention_heads=2, decoder_attention_heads=2, encoder_ffn_dim=32, decoder_ffn_dim=32,
+            conv_dim=(8, 8), conv_stride=(5, 2), conv_kernel=(10, 3), num_feat_extract_layers=2,
+            speech_decoder_prenet_units=16, speech_decoder_postnet_units=16,
+        )
+    )
+    model.save_pretrained(root / "base")
+    tokenizer.save_pretrained(root / "base")
+    SpeechT5FeatureExtractor().save_pretrained(root / "base")
+    SpeechT5HifiGan(SpeechT5HifiGanConfig(upsample_initial_channel=16)).save_pretrained(root / "vocoder")
+    return root
+
+
+@pytest.fixture
+def tiny_engine(tiny_base_model, monkeypatch):
+    monkeypatch.setenv("FUNNY_VOICE_BASE_MODEL", str(tiny_base_model / "base"))
+    monkeypatch.setenv("FUNNY_VOICE_VOCODER", str(tiny_base_model / "vocoder"))

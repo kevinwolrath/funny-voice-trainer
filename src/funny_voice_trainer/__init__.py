@@ -9,8 +9,10 @@ from .errors import (
     ConflictError,
     InvalidInput,
     NotFound,
+    TrainingCancelled,
     VoiceError,
 )
+from .importer import ImportReport, RowProblem, import_folder
 from .library import (
     DEFAULT_MOODS,
     Dataset,
@@ -31,14 +33,17 @@ __all__ = [
     "BackendUnavailable",
     "ConflictError",
     "Dataset",
+    "ImportReport",
     "InvalidInput",
     "Model",
     "MoodStats",
     "NotFound",
     "Recording",
+    "RowProblem",
     "Speaker",
     "SpeakerSummary",
     "SynthesisRequest",
+    "TrainingCancelled",
     "TrainingJob",
     "TrainingResult",
     "VoiceBackend",
@@ -46,5 +51,6 @@ __all__ = [
     "VoiceLibrary",
     "VoiceService",
     "default_backends",
+    "import_folder",
     "resolve_data_root",
 ]

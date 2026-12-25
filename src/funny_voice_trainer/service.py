@@ -12,7 +12,7 @@ from .audio import inspect_wav
 from .backends import SynthesisRequest, TrainingJob, VoiceBackend, default_backends
 from .config import max_budget_usd
 from .errors import ApprovalRequired, BackendError, BackendUnavailable, InvalidInput, NotFound, VoiceError
-from .library import Model, VoiceLibrary, clean_mood, clean_text
+from .library import Model, Speaker, VoiceLibrary, clean_mood, clean_text
 
 DEVICES = ("local", "runpod")
 
@@ -28,26 +28,25 @@ class VoiceService:
         *,
         device: str = "local",
         budget: float | None = None,
+        approved: bool = False,
+        steps: int | None = None,
         progress: Callable[[str], None] = lambda message: None,
     ) -> Model:
-        """Train on all of a speaker's recordings and save a new model version."""
-        profile = self.library.get_speaker(speaker)
-        self._check_device(device, budget)
-        self.library.training_recordings([speaker])
-        backend = next((b for b in self.backends if device in b.devices), None)
-        if not backend:
-            raise BackendUnavailable(
-                "No TTS training engine is installed yet, so nothing was trained. Your recordings are saved."
-            )
-        backend.check_ready()
+        """Train on all of a speaker's recordings and save a new model version.
 
+        ``approved`` must only be true when a person has agreed to this particular
+        cloud run: it uploads the speaker's recordings and spends up to ``budget``.
+        """
+        profile, backend, budget = self.check_training(
+            speaker, device=device, budget=budget, approved=approved, steps=steps
+        )
         dataset = self.library.export_dataset([speaker])
         try:
             with self.library.workspace() as work:
                 output = work / "model"
                 output.mkdir()
                 try:
-                    result = backend.train(TrainingJob(profile, dataset, output, device, progress))
+                    result = backend.train(TrainingJob(profile, dataset, output, device, progress, steps, budget))
                 except VoiceError:
                     raise
                 except Exception as error:
@@ -66,6 +65,60 @@ class VoiceService:
         except BaseException:
             self.library.delete_dataset(dataset.id)
             raise
+
+    def check_training(
+        self,
+        speaker: str,
+        *,
+        device: str = "local",
+        budget: float | None = None,
+        approved: bool = False,
+        steps: int | None = None,
+    ) -> tuple[Speaker, VoiceBackend, float | None]:
+        """Raise if training could not start. Has no side effects."""
+        profile = self.library.get_speaker(speaker)
+        budget = self._check_device(device, budget)
+        if steps is not None and not 1 <= steps <= 100_000:
+            raise InvalidInput("Steps must be between 1 and 100000.")
+        if device == "runpod" and not approved:
+            raise ApprovalRequired(
+                f"This would upload {profile.name}'s recordings and dialogue to a rented RunPod computer and spend up"
+                f" to US${budget:.2f}. Nothing was uploaded or spent. Approve this run explicitly to continue."
+            )
+        self.library.training_recordings([speaker])
+        return profile, self._backend_for(device), budget
+
+    def device_problem(self, device: str) -> str | None:
+        """Why training on this device is unavailable, or None if it is ready."""
+        try:
+            self._backend_for(device)
+        except BackendUnavailable as error:
+            return str(error)
+        return None
+
+    def cloud_plan(self, speaker: str, budget: float | None = None) -> dict:
+        """What an approved cloud run would upload and spend, for the user to review."""
+        profile = self.library.get_speaker(speaker)
+        budget = self._check_device("runpod", budget)
+        recordings = self.library.training_recordings([speaker])
+        backend = self._backend_for("runpod")
+        size = sum(self.library.audio_path(recording).stat().st_size for recording in recordings)
+        return {
+            "speaker": profile.name,
+            "recordings": len(recordings),
+            "upload_mb": round(size / 1e6, 1),
+            "budget": budget,
+            **backend.quote(budget),
+        }
+
+    def _backend_for(self, device: str) -> VoiceBackend:
+        backend = next((b for b in self.backends if device in b.devices), None)
+        if not backend:
+            raise BackendUnavailable(
+                f'No speech engine for "{device}" is installed. Install it with: pip install -e ".[speech]"'
+            )
+        backend.check_ready()
+        return backend
 
     def speak(
         self,
@@ -128,19 +181,16 @@ class VoiceService:
         return output
 
     @staticmethod
-    def _check_device(device: str, budget: float | None) -> None:
+    def _check_device(device: str, budget: float | None) -> float | None:
+        """Validate the request and return the spending limit for cloud runs."""
         if device not in DEVICES:
             raise InvalidInput(f'Unknown device "{device}". Choose from: {", ".join(DEVICES)}.')
         if device == "local":
             if budget is not None:
                 raise InvalidInput("Budget only applies to the runpod device.")
-            return
+            return None
         cap = max_budget_usd()
         amount = cap if budget is None else budget
         if not (math.isfinite(amount) and 0 < amount <= cap):
             raise InvalidInput(f"Budget must be more than US$0 and at most US${cap:.2f}.")
-        # Deliberately unconditional: there is no way to approve a cloud run until ticket #5.
-        raise ApprovalRequired(
-            "RunPod training is not enabled: it needs explicit approval, which this version cannot collect."
-            " Nothing was uploaded and no cost was incurred."
-        )
+        return amount

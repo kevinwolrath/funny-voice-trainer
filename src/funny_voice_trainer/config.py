@@ -11,7 +11,7 @@ _CHECKOUT = Path(__file__).resolve().parents[2]
 PROJECT_ROOT = _CHECKOUT if (_CHECKOUT / "pyproject.toml").is_file() else Path.cwd()
 
 
-def _setting(name: str) -> str | None:
+def setting(name: str) -> str | None:
     """Read a setting from the environment, then from the project's .env file."""
     if os.environ.get(name):
         return os.environ[name]
@@ -33,7 +33,7 @@ def resolve_data_root(explicit: str | Path | None = None) -> Path:
     if explicit is not None:
         root = Path(explicit).expanduser().resolve()
     else:
-        configured = Path(_setting("FUNNY_VOICE_DATA_ROOT") or "data").expanduser()
+        configured = Path(setting("FUNNY_VOICE_DATA_ROOT") or "data").expanduser()
         root = (PROJECT_ROOT / configured).resolve()
     if PROJECT_ROOT.resolve().is_relative_to(root) or (root / ".git").exists():
         raise InvalidInput(f"The data root must be its own directory, not a repository or its parent: {root}")
@@ -42,7 +42,7 @@ def resolve_data_root(explicit: str | Path | None = None) -> Path:
 
 def max_budget_usd() -> float:
     """Spending cap for one cloud experiment."""
-    raw = _setting("FUNNY_VOICE_MAX_BUDGET_USD") or "2"
+    raw = setting("FUNNY_VOICE_MAX_BUDGET_USD") or "2"
     try:
         cap = float(raw)
     except ValueError:

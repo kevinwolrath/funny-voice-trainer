@@ -1,0 +1,448 @@
+const $ = (id) => document.getElementById(id);
+
+const LINES = {
+  normal: ["The bus leaves at nine and we need our shoes.", "My favourite sandwich has cheese and pickles."],
+  happy: ["We're having pancakes for dinner! Best day ever!", "The puppy followed me all the way home!"],
+  sad: ["My ice cream fell on the ground.", "Everyone went to the party without me."],
+  angry: ["Who ate my last cookie? Clean your bedroom!", "Stop drawing moustaches on the cat!"],
+  sarcastic: ["Oh great, more homework. Just what I wanted.", "Wow, what a beautiful pile of dirty socks."],
+  excited: ["Quick, come and see, it's snowing outside!", "We won! We actually won the whole thing!"],
+  scared: ["Did you hear that? Something is under the stairs.", "Please don't turn off the light yet."],
+  whispering: ["Shh, the dragon is asleep. Walk very quietly.", "I hid the chocolate behind the books."],
+};
+
+let state = { speakers: [], moods: [], job: { status: "idle", messages: [] }, problems: {} };
+let clip = null;
+let recorder = null;
+let playing = null;
+let seenJob = "";
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+let noticeTimer;
+function notice(message, bad = false) {
+  clearTimeout(noticeTimer);
+  $("notice").textContent = message;
+  $("notice").className = bad ? "bad" : "";
+  $("notice").hidden = !message;
+  if (message && !bad) noticeTimer = setTimeout(() => notice(""), 5000);
+}
+
+async function api(path, options = {}) {
+  if (options.json) {
+    options = { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(options.json) };
+  }
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw new Error("The app is not running. Start it again, then reload this page.");
+  }
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || "That didn't work. Check what you entered and try again.");
+  return body;
+}
+
+/** Run an action with its button disabled, showing any error. */
+async function attempt(button, action) {
+  if (button) button.disabled = true;
+  try {
+    await action();
+  } catch (error) {
+    notice(error.message, true);
+  } finally {
+    if (button) button.disabled = false;
+    if (button === $("save")) button.disabled = !clip;
+  }
+}
+
+// Tabs
+
+const tabs = [...document.querySelectorAll("[role=tab]")];
+function show(tab) {
+  for (const other of tabs) {
+    const active = other === tab;
+    other.setAttribute("aria-selected", active);
+    other.tabIndex = active ? 0 : -1;
+    $(other.getAttribute("aria-controls")).hidden = !active;
+  }
+}
+tabs.forEach((tab, i) => {
+  tab.onclick = () => show(tab);
+  tab.onkeydown = (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (!step) return;
+    const next = tabs[(i + step + tabs.length) % tabs.length];
+    show(next);
+    next.focus();
+  };
+});
+
+// Drawing the current state
+
+function moodChips(box, name, moods) {
+  const wanted = box.querySelector(":checked")?.value;
+  const known = [...box.querySelectorAll("input")].map((i) => i.value);
+  if (known.join("\n") === moods.join("\n")) return;
+  box.replaceChildren(...moods.map((mood, i) => el("label", {},
+    el("input", { type: "radio", name, value: mood, checked: mood === wanted || (i === 0 && !moods.includes(wanted)) }),
+    el("span", { textContent: mood }))));
+}
+
+function options(select, items) {
+  const wanted = select.value;
+  select.replaceChildren(...items.map(([value, text]) => el("option", { value, textContent: text })));
+  if (items.some(([value]) => String(value) === wanted)) select.value = wanted;
+}
+
+const seconds = (n) => (n >= 90 ? `${(n / 60).toFixed(1)} minutes` : `${n.toFixed(0)} ${n.toFixed(0) === "1" ? "second" : "seconds"}`);
+const clips = (n) => `${n} ${n === 1 ? "clip" : "clips"}`;
+
+function speakerCard(s) {
+  const used = Object.entries(s.moods).filter(([, m]) => m.count).map(([mood, m]) => `${mood} ${m.count}`);
+  const missing = Object.entries(s.moods).filter(([, m]) => !m.count).map(([mood]) => mood);
+  const card = el("article", {},
+    el("header", {}, el("h2", { textContent: s.name }), el("div", { className: "row" },
+      el("button", { className: "quiet", textContent: "Rename", onclick: () => rename(s) }),
+      el("button", { className: "quiet", textContent: "Export", onclick: (e) => attempt(e.target, async () => {
+        const done = await api("/api/speakers/export", { json: { speaker: s.name } });
+        notice(`Exported ${clips(done.count)} to ${done.path}`);
+      }) }),
+      el("button", { className: "quiet", textContent: "Delete", onclick: () => remove(s) }))),
+    el("p", { className: "counts", textContent:
+      `${clips(s.count)}, ${seconds(s.duration)}. ${used.length ? `Has: ${used.join(", ")}. ` : ""}${missing.length ? `Still to try: ${missing.join(", ")}.` : ""}` }));
+  if (!s.consent) {
+    card.append(el("p", { className: "row counts" }, "Reminder: permission isn't noted for this speaker yet.",
+      el("button", { className: "quiet", textContent: "They agree", onclick: (e) => attempt(e.target, async () => {
+        await api("/api/speakers/consent", { json: { speaker: s.name } });
+        await refresh();
+      }) })));
+  }
+  card.append(el("ul", { className: "clips" }, ...s.recordings.map((r) => el("li", {},
+    el("p", {}, el("b", { textContent: r.mood }), ` ${r.text}`),
+    el("button", { className: "quiet", textContent: "Play", ariaLabel: `Play ${r.text}`, onclick: () => {
+      playing?.pause();
+      playing = new Audio(`/api/recordings/${r.id}/audio`);
+      playing.play().catch(() => notice("That clip could not be played.", true));
+    } }),
+    el("button", { className: "quiet", textContent: "Delete", ariaLabel: `Delete ${r.text}`, onclick: (e) => {
+      if (confirm(`Delete "${r.text}"?`)) attempt(e.target, async () => {
+        await api(`/api/recordings/${r.id}`, { method: "DELETE" });
+        await refresh();
+      });
+    } })))));
+  return card;
+}
+
+function rename(s) {
+  const to = prompt("New name", s.name);
+  if (to) attempt(null, async () => {
+    await api("/api/speakers/rename", { json: { speaker: s.name, to } });
+    if ($("speaker").value === s.name) $("speaker").value = to;
+    await refresh();
+  });
+}
+
+function remove(s) {
+  if (confirm(`Delete ${s.name} with all their recordings, voices and speech? This can't be undone.`)) attempt(null, async () => {
+    await api("/api/speakers/delete", { json: { speaker: s.name } });
+    await refresh();
+  });
+}
+
+function drawSpeak() {
+  const voices = state.speakers.filter((s) => s.models.length);
+  $("no-voices").hidden = voices.length > 0;
+  $("speak-form").hidden = !voices.length;
+  options($("speak-speaker"), voices.map((s) => [s.name, s.name]));
+  const voice = voices.find((s) => s.name === $("speak-speaker").value);
+  if (!voice) return;
+  const versions = [...voice.models].reverse();
+  options($("speak-version"), versions.map((m, i) =>
+    [m.version, `${m.version}${i ? "" : " (newest)"}, ${new Date(m.created_at).toLocaleString()}`]));
+  const model = versions.find((m) => String(m.version) === $("speak-version").value) ?? versions[0];
+  moodChips($("speak-moods"), "speak-mood", model.moods);
+}
+
+function drawTrain() {
+  options($("train-speaker"), state.speakers.map((s) => [s.name, s.name]));
+  const s = state.speakers.find((x) => x.name === $("train-speaker").value);
+  let summary = "Record some clips first.";
+  if (s) {
+    const moods = Object.entries(s.moods).filter(([, m]) => m.count).map(([mood]) => mood);
+    summary = `${clips(s.count)}, ${seconds(s.duration)}${moods.length ? `: ${moods.join(", ")}` : ""}.`;
+    if (s.duration < 180) summary += " It can train now, but three minutes or more, with several clips per mood, will sound much better.";
+  }
+  $("train-summary").textContent = summary;
+  for (const device of ["local", "runpod"]) {
+    $(`problem-${device}`).textContent = state.problems[device] ?? "";
+  }
+  const device = document.querySelector("[name=device]:checked").value;
+  $("budget-row").hidden = device !== "runpod";
+  $("budget").max = state.max_budget;
+  if (!$("budget").value) $("budget").value = state.max_budget;
+  const job = state.job;
+  const running = job.status === "running";
+  $("start-training").disabled = running || !s?.count || Boolean(state.problems[device]);
+  $("job").hidden = job.status === "idle";
+  $("job-title").textContent = {
+    running: `Training ${job.speaker}...`,
+    done: `${job.speaker}'s voice is ready (version ${job.version}).`,
+    failed: `Training ${job.speaker} didn't work.`,
+    cancelled: "Training stopped.",
+  }[job.status] ?? "";
+  const step = job.messages.map((m) => /Step (\d+) of (\d+)/.exec(m)).filter(Boolean).pop();
+  $("job-bar").hidden = !running;
+  if (step) $("job-bar").value = (100 * step[1]) / step[2];
+  else $("job-bar").removeAttribute("value");
+  const log = [...job.messages, ...(job.error ? [job.error] : [])].join("\n");
+  if ($("job-log").textContent !== log) {
+    $("job-log").textContent = log;
+    $("job-log").scrollTop = $("job-log").scrollHeight;
+  }
+  $("cancel-training").hidden = !running;
+}
+
+async function refresh() {
+  state = await api("/api/state");
+  $("names").replaceChildren(...state.speakers.map((s) => el("option", { value: s.name })));
+  moodChips($("record-moods"), "mood", state.moods);
+  $("library").replaceChildren(...state.speakers.map(speakerCard));
+  drawTrain();
+  drawSpeak();
+}
+
+async function watchJob() {
+  try {
+    const running = state.job.status === "running";
+    if (running) {
+      await refresh();
+      if (state.job.status === "done") notice(`${state.job.speaker}'s voice is ready. Open Speak to try it.`);
+      if (state.job.status === "failed") notice(state.job.error, true);
+    }
+  } catch (error) {
+    notice(error.message, true);
+  }
+  setTimeout(watchJob, 1000);
+}
+
+// Recording
+
+/** Decode any audio the browser understands and re-encode it as 16-bit mono WAV. */
+async function toWav(blob) {
+  const context = new AudioContext();
+  try {
+    const audio = await context.decodeAudioData(await blob.arrayBuffer());
+    const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
+    const view = new DataView(new ArrayBuffer(44 + audio.length * 2));
+    const text = (at, value) => [...value].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+    text(0, "RIFF"); view.setUint32(4, 36 + audio.length * 2, true); text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, audio.sampleRate, true); view.setUint32(28, audio.sampleRate * 2, true);
+    view.setUint16(32, 2, true); view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, audio.length * 2, true);
+    for (let i = 0; i < audio.length; i++) {
+      let sample = 0;
+      for (const channel of channels) sample += channel[i] / channels.length;
+      view.setInt16(44 + i * 2, Math.max(-1, Math.min(1, sample)) * 32767, true);
+    }
+    return new File([view], "recording.wav", { type: "audio/wav" });
+  } finally {
+    context.close();
+  }
+}
+
+function setClip(file) {
+  if ($("preview").src) URL.revokeObjectURL($("preview").src);
+  clip = file;
+  $("preview").hidden = !file;
+  if (file) $("preview").src = URL.createObjectURL(file);
+  else $("preview").removeAttribute("src");
+  $("save").disabled = !file;
+}
+
+async function startRecording() {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    throw new Error(error.name === "NotFoundError"
+      ? "No microphone was found. Plug one in, or choose an audio file instead."
+      : "The microphone is blocked. Allow it using the icon beside the web address, then try again, or choose an audio file.");
+  }
+  setClip(null);
+  $("file").value = "";
+  const chunks = [];
+  const started = Date.now();
+  recorder = new MediaRecorder(stream);
+  const timer = setInterval(() => {
+    const s = Math.floor((Date.now() - started) / 1000);
+    $("clock").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}${s >= 15 ? " (keep it under 20 seconds)" : ""}`;
+  }, 200);
+  recorder.ondataavailable = (event) => chunks.push(event.data);
+  recorder.onstop = () => {
+    clearInterval(timer);
+    stream.getTracks().forEach((track) => track.stop());
+    const type = recorder.mimeType;
+    recorder = null;
+    $("mic").textContent = "Record again";
+    $("mic").classList.remove("on");
+    attempt($("mic"), async () => {
+      try {
+        setClip(await toWav(new Blob(chunks, { type })));
+      } catch {
+        throw new Error("That recording was too short. Try again.");
+      }
+    });
+  };
+  recorder.start();
+  $("clock").textContent = "0:00";
+  $("mic").textContent = "Stop";
+  $("mic").classList.add("on");
+}
+
+$("mic").onclick = () => (recorder ? recorder.stop() : attempt($("mic"), startRecording));
+
+$("file").onchange = () => attempt(null, async () => {
+  const file = $("file").files[0];
+  if (!file) return setClip(null);
+  // WAV goes in unchanged; anything else is converted here, or by ffmpeg if the browser can't.
+  setClip(/\.wav$/i.test(file.name) ? file : await toWav(file).catch(() => file));
+});
+
+const chosenMood = () => $("custom-mood").value.trim() || document.querySelector("[name=mood]:checked")?.value || "";
+
+$("record-moods").onchange = () => { $("custom-mood").value = ""; };
+
+$("idea").onclick = () => {
+  const lines = LINES[chosenMood()] ?? Object.values(LINES).flat();
+  const fresh = lines.filter((line) => line !== $("dialogue").value);
+  $("dialogue").value = fresh[Math.floor(Math.random() * fresh.length)];
+};
+
+$("record-form").onsubmit = (event) => {
+  event.preventDefault();
+  attempt($("save"), async () => {
+    const body = new FormData();
+    body.append("speaker", $("speaker").value);
+    body.append("mood", chosenMood());
+    body.append("text", $("dialogue").value);
+    body.append("consent", $("consent").checked);
+    body.append("file", clip);
+    const saved = await api("/api/recordings", { method: "POST", body });
+    setClip(null);
+    $("file").value = "";
+    $("dialogue").value = "";
+    $("clock").textContent = "0:00";
+    $("mic").textContent = "Start recording";
+    notice(`Saved a ${saved.mood} clip for ${saved.speaker}.`);
+    await refresh();
+  });
+};
+
+// Importing a folder
+
+const isCsv = (file) => /\.csv$/i.test(file.name);
+const usefulFiles = () => [...$("folder").files].filter((file) =>
+  isCsv(file) || /\.(wav|mp3|m4a|flac|ogg|opus|webm|aac|aiff?|wma)$/i.test(file.name));
+
+$("folder").onchange = () => {
+  const files = usefulFiles();
+  const sheets = files.filter(isCsv).length;
+  $("folder-summary").textContent = `Found ${files.length - sheets} audio ${files.length - sheets === 1 ? "file" : "files"} and ${sheets || "no"} CSV.`;
+};
+
+$("import-form").onsubmit = (event) => {
+  event.preventDefault();
+  attempt($("import"), async () => {
+    const files = usefulFiles();
+    const body = new FormData();
+    body.append("consent", $("import-consent").checked);
+    // Paths start with the chosen folder's own name, which the CSV doesn't include.
+    body.append("paths", JSON.stringify(files.map((file) => file.webkitRelativePath.split("/").slice(1).join("/"))));
+    files.forEach((file) => body.append("files", file, file.name));
+    $("import-result").textContent = "Adding...";
+    let report;
+    try {
+      report = await api("/api/import", { method: "POST", body });
+    } catch (error) {
+      $("import-result").textContent = "";
+      throw error;
+    }
+    $("import-result").replaceChildren(
+      `Added ${clips(report.added)}.${report.already_present ? ` ${clips(report.already_present)} were already here.` : ""}`,
+      ...(report.problems.length ? [
+        ` ${report.problems.length} could not be added. Fix these and add the folder again:`,
+        el("ul", {}, ...report.problems.map((p) => el("li", { textContent: `Line ${p.row}, ${p.file || "no file"}: ${p.reason}` }))),
+      ] : []));
+    await refresh();
+  });
+};
+
+// Training
+
+$("train-speaker").onchange = drawTrain;
+document.querySelectorAll("[name=device]").forEach((radio) => { radio.onchange = drawTrain; });
+
+function approveCloud(plan) {
+  const details = [
+    `Uploads ${clips(plan.recordings)} by ${plan.speaker} (${plan.upload_mb} MB) and what they say to RunPod, a computer rental company.`,
+    `Spends at most US$${plan.budget.toFixed(2)}.`,
+    ...(plan.gpu ? [`Uses ${plan.gpu} at US$${plan.price_per_hour.toFixed(2)} an hour, for up to ${plan.max_minutes} minutes.`] : []),
+    "The rented computer and everything on it are deleted when training ends.",
+  ];
+  $("cloud-details").replaceChildren(...details.map((textContent) => el("li", { textContent })));
+  $("cloud-agree").checked = false;
+  $("cloud-ok").disabled = true;
+  const dialog = $("cloud-dialog");
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise((resolve) => { dialog.onclose = () => resolve(dialog.returnValue === "ok"); });
+}
+$("cloud-agree").onchange = () => { $("cloud-ok").disabled = !$("cloud-agree").checked; };
+
+$("train-form").onsubmit = (event) => {
+  event.preventDefault();
+  attempt($("start-training"), async () => {
+    const device = document.querySelector("[name=device]:checked").value;
+    const request = { speaker: $("train-speaker").value, device };
+    if (device === "runpod") {
+      request.budget = Number($("budget").value);
+      if (!(await approveCloud(await api("/api/cloud-plan", { json: request })))) return;
+      request.approved = true;
+    }
+    await api("/api/train", { json: request });
+    notice("");
+  }).then(refresh).catch((error) => notice(error.message, true));
+};
+
+$("cancel-training").onclick = () => attempt($("cancel-training"), () => api("/api/train/cancel", { method: "POST" }));
+
+// Speaking
+
+$("speak-speaker").onchange = drawSpeak;
+$("speak-version").onchange = drawSpeak;
+
+$("speak-form").onsubmit = (event) => {
+  event.preventDefault();
+  attempt($("talk"), async () => {
+    $("talk").textContent = "Thinking...";
+    try {
+      const speaker = $("speak-speaker").value;
+      const mood = document.querySelector("[name=speak-mood]:checked").value;
+      const { url } = await api("/api/speak", { json: { speaker, mood, text: $("speech").value, version: Number($("speak-version").value) } });
+      $("spoken").src = url;
+      $("download").href = url;
+      $("download").download = `${speaker} ${mood}.wav`;
+      $("result").hidden = false;
+      $("spoken").play().catch(() => {}); // Autoplay may be blocked; the controls still work.
+    } finally {
+      $("talk").textContent = "Make it talk";
+    }
+  });
+};
+
+refresh().catch((error) => notice(error.message, true)).finally(watchJob);

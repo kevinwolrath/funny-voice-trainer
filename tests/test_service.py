@@ -206,12 +206,12 @@ def test_deleting_a_speaker_removes_all_their_artifacts_only(service):
     assert not list((root / "generated").rglob("*.wav"))
 
 
-@pytest.mark.skipif(not default_backends(), reason="no real TTS backend until ticket #3")
-def test_real_backend_trains_and_speaks(library, make_wav):
+@pytest.mark.skipif(not default_backends(), reason="speech extra not installed")
+def test_real_backend_trains_and_speaks(library, make_wav, tiny_engine):
     """Runs automatically once a genuine backend is registered; never uses a double."""
     for i in range(3):
         library.add_recording("Kevin", "normal", make_wav(f"{i}.wav", 200 + 100 * i, 2), f"Sentence {i}")
     service = VoiceService(library)
-    service.train("Kevin")
+    service.train("Kevin", steps=20)
     with wave.open(str(service.speak("Kevin", "normal", "A brand new phrase"))) as wav:
         assert wav.getnframes() > 0

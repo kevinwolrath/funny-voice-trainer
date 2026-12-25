@@ -1,67 +1,96 @@
 # Funny Voice Trainer
 
-Local-first family voice training and speech generation with arbitrary speaker names and mood-labelled recordings. A shared Python backend will serve a CLI and simple Record / Train / Speak website.
+Record your voice in different moods, train a computer voice on it, then make it say anything. It runs on your own computer; renting a faster one from RunPod is optional.
 
-## Development
+## Start
 
-Python 3.11 is the initial development target; adjust if the selected TTS stack requires it.
+1. Install [Python](https://www.python.org/downloads/) 3.11 or newer. On Windows, tick "Add python.exe to PATH".
+2. On GitHub choose **Code > Download ZIP** and unzip it.
+3. Double-click `start.bat`. On Linux or Mac run `./start.sh`.
 
-```powershell
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
+The first start downloads about 3 GB. After that the website opens at http://localhost:8000. The first training run downloads the base speech model, about 700 MB. Everything afterwards works offline.
+
+An NVIDIA graphics card with about 8 GB of memory is recommended. If training says it is using the CPU, update the NVIDIA driver, delete `.venv` and start again.
+
+## Use
+
+- **Record:** type any name, choose a mood, read a line and save it. You can also choose an audio file, or a whole folder.
+- **Train:** choose the speaker and where to train. Each run makes a new version and keeps the old ones.
+- **Speak:** choose a voice and mood, type anything and press **Make it talk**.
+
+A voice only has the moods it was trained on. Aim for at least three minutes of clear speech per person, in clips of 2 to 15 seconds, with several clips per mood. The model is English only.
+
+### Add a whole folder
+
+Put the audio files and one CSV in a folder, then use **Add a whole folder at once** on the Record page, or `python voice.py import --folder "C:\clips"`.
+
+```csv
+file,speaker,mood,text
+clip1.wav,Kevin,angry,Clean your bedroom!
+angry/clip2.mp3,Kevin,happy,"Pancakes, hooray!"
 ```
 
-Run the tests with `python -m pytest`. Installing [ffmpeg](https://ffmpeg.org/) is optional; it allows importing MP3, M4A, FLAC, OGG and WebM as well as PCM WAV.
+`text` must be the exact words spoken. Files saved by Excel work, columns can be in any order, and common alternative headings such as filename, name, emotion and transcript are understood. Rows with problems are listed and the rest are added. Fix them and add the folder again: clips already in the library are skipped.
+
+## Train on RunPod
+
+Copy `.env.example` to `.env` and add your RunPod API key after `RUNPOD_API_KEY=`, removing the `#`. Then restart the app.
+
+Before each run the app shows what will be uploaded, the computer's price and the most it can spend, and an adult must approve. The limit is US$2 per run unless you change it. The recordings, their words and their moods are uploaded; speaker names are not. The finished voice is downloaded, and speech is always generated on your own computer.
+
+The rented computer is deleted when training finishes, fails or is stopped. It also shuts itself down when the time your budget allows runs out, even if your computer is switched off. If the app reports that it could not delete one:
+
+```
+python voice.py cloud-cleanup
+python voice.py cloud-cleanup --yes
+```
+
+The first lists computers this app rented; the second deletes them.
+
+## Privacy
+
+Only record people who agree, with a parent's permission for children. The app reminds you when this has not been noted for a speaker. Generated speech imitates a real person, so never use it to deceive anyone.
+
+Recordings, words, voices and generated speech are stored in `data`, which Git ignores. **Deleting this folder deletes `data` too, so back it up first.** Avoid `git clean -x`, which also deletes it. To store it elsewhere, set `FUNNY_VOICE_DATA_ROOT` in `.env`.
+
+Deleting a recording does not change voices already trained on it. Deleting a speaker removes their recordings, voices and speech. The website only accepts connections from this computer.
 
 ## Command line
 
-Speaker names are free text; a new name creates a new profile. Moods are normal, happy, sad, angry, sarcastic, excited, scared, whispering, or any label you choose.
-
-```powershell
+```
 python voice.py add --speaker "Kevin" --mood angry --file recording.wav --text "Clean your bedroom!" --consent
+python voice.py import --folder clips
 python voice.py list
-python voice.py list --speaker "Kevin"
 python voice.py train --speaker "Kevin" --device local
+python voice.py train --speaker "Kevin" --device runpod --budget 2 --approve-cloud
 python voice.py speak --speaker "Kevin" --mood sarcastic --text "I pooped my pants!" --output funny.wav
 ```
 
-To train with new files, `add` each one and then `train`: training always uses everything saved for that speaker and creates a new model version, keeping earlier ones. `python voice.py --help` lists the commands for exporting, renaming, deleting and recording consent, and the exit codes.
+After `start.bat` has run, use `.venv\Scripts\python` in place of `python`. `--approve-cloud` agrees to that run's upload and cost. `python voice.py --help` lists every command and the exit codes.
 
-**Not working yet:** no speech engine is installed until [#3](../../issues/3). `train` checks the request and exits with code 4; `speak` exits with code 3 because no model can exist yet. `train --device runpod` checks the budget and always stops with code 5; it cannot upload or spend anything until [#5](../../issues/5).
+## Develop
 
-## Python
-
-The CLI is a thin layer over a package with no third-party dependencies, for use by the website and other applications:
+The website and CLI are thin layers over one package, which other Python programs can use:
 
 ```python
-from funny_voice_trainer import VoiceLibrary, VoiceService
+from funny_voice_trainer import VoiceLibrary, VoiceService, import_folder
 
-library = VoiceLibrary()  # or VoiceLibrary("D:/voices")
-library.add_recording("Kevin", "angry", "recording.wav", "Clean your bedroom!")
+library = VoiceLibrary()
+import_folder(library, "clips")
 service = VoiceService(library)
-model = service.train("Kevin", progress=print)
+service.train("Kevin", progress=print)
 wav_path = service.speak("Kevin", "angry", "Anything at all")
 ```
 
-Expected failures are subclasses of `VoiceError` with messages suitable for users. A speech engine implements `VoiceBackend` and is returned by `default_backends()` in `backends.py`.
+Expected failures are subclasses of `VoiceError` with messages suitable for users.
 
-## Implementation order
+Voices are made by fine-tuning [SpeechT5](https://huggingface.co/microsoft/speecht5_tts). Its voice vector is trained as one part per speaker plus one part per mood, together with the network's weights. RunPod runs the same training code, with 3000 steps by default instead of 1000.
 
-- [Master specification #1](../../issues/1)
-- [Python library and CLI #2](../../issues/2)
-- [Local TTS and fine-tuning #3](../../issues/3)
-- [Website #4](../../issues/4)
-- [RunPod integration #5](../../issues/5)
+```
+python -m pip install -e ".[speech,web,dev]"
+python -m pytest
+```
 
-## Data
+The tests run real training on a miniature model with synthetic tones, and never contact RunPod. The browser test needs Node with Playwright.
 
-Recordings, transcripts, datasets, models and generated speech are stored in `data/`, which Git ignores entirely. To store them elsewhere, set `FUNNY_VOICE_DATA_ROOT` in the environment or `.env`, or pass `--data-dir` before the command.
-
-**Deleting the checkout deletes `data/` too, so back it up first.** Avoid `git clean -x`, which also deletes it. The directory can be copied or moved as a whole.
-
-Deleting a recording also deletes dataset snapshots containing it, but not models already trained on it. Deleting a speaker removes their recordings, datasets, models and speech stored in `data/`; files written elsewhere with `--output` remain. Only use recordings with speaker consent and parental permission for minors. Do not commit personal audio or model weights.
-
-Local development and smoke tests precede optional RunPod training (US$2 experiment cap, explicit approval before spending or personal-data upload). No TTS technology is selected yet.
-
-The voice library and CLI are implemented; speech training and generation, the website and RunPod support are not.
+Tickets: [requirements](../../issues/1), [library and CLI](../../issues/2), [speech engine](../../issues/3), [website](../../issues/4), [RunPod](../../issues/5).
