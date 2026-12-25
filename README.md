@@ -34,18 +34,21 @@ Only `file`, `transcript`, `delivery` and `speaker` must be filled in; the other
 
 ## Train on RunPod
 
-Copy `.env.example` to `.env` and add your RunPod API key after `RUNPOD_API_KEY=`, removing the `#`. Then restart the app.
+Cloud training goes through [cloud-gpu-controller](https://github.com/kevinwolrath/cloud-gpu-controller), a separate program on this computer. It holds the RunPod keys and controls budgets, deadlines, its watchdog and deleting the rented computer. This app only holds a token for the `funny-voice` project, and never contacts RunPod itself.
 
-Before each run the app shows what will be uploaded, the computer's price and the most it can spend, and an adult must approve. The limit is US$2 per run unless you change it. The recordings, their words and their moods are uploaded; speaker names are not. The finished voice is downloaded, and speech is always generated on your own computer.
-
-The rented computer is deleted when training finishes, fails or is stopped. It also shuts itself down when the time your budget allows runs out, even if your computer is switched off. If the app reports that it could not delete one:
+**Setup.** Give the controller a deployment with a `funny-voice` project whose budget is US$2, and `transfer.max_output_bytes` of at least 700 MB. Create a token, then add it to `.env` as `CGC_TOKEN`, with `CGC_SERVER` if the address differs from `.env.example`:
 
 ```
-python voice.py cloud-cleanup
-python voice.py cloud-cleanup --yes
+cgc admin token-create --config admin-config.json --name funny-voice-app --project funny-voice
 ```
 
-The first lists computers this app rented; the second deletes them.
+The controller refuses real jobs until its owner completes the live approval steps in its own documentation. The watchdog, supervisor and `cgc serve` must be running during a job. The job is always named `funny-voice-train`.
+
+**Each run.** The app shows what will be uploaded, the computer's price and the worst-case cost, and an adult must approve. The limit is US$2 per run unless you change it, and the controller's own limits always apply as well. The recordings, their words and their moods are uploaded; speaker names are not. The finished voice is downloaded, and speech is always generated on your own computer.
+
+The controller deletes the rented computer when training finishes, fails or is stopped, and at the deadline even if this app is closed. To check, run `cgc jobs`.
+
+**The controller keeps its own copy** of the uploaded recordings and the finished voice, in `state/artifacts` in its deployment folder. Deleting a speaker in this app does not remove it; delete the job's folder there yourself.
 
 ## Privacy
 
@@ -91,6 +94,6 @@ python -m pip install -e ".[speech,web,dev]"
 python -m pytest
 ```
 
-The tests run real training on a miniature model with synthetic tones, and never contact RunPod. The browser test needs Node with Playwright.
+The tests run real training on a miniature model with synthetic tones, and never contact RunPod. The cloud tests use the real controller with its offline simulator, and are skipped unless its checkout is beside this one or named in `CLOUD_GPU_CONTROLLER`. The browser test needs Node with Playwright.
 
 Tickets: [requirements](../../issues/1), [library and CLI](../../issues/2), [speech engine](../../issues/3), [website](../../issues/4), [RunPod](../../issues/5).

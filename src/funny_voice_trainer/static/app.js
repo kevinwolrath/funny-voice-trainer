@@ -390,9 +390,10 @@ document.querySelectorAll("[name=device]").forEach((radio) => { radio.onchange =
 function approveCloud(plan) {
   const details = [
     `Uploads ${clips(plan.recordings)} by ${plan.speaker} (${plan.upload_mb} MB) and what they say to RunPod, a computer rental company.`,
-    `Spends at most US$${plan.budget.toFixed(2)}.`,
+    `Spends at most US$${(plan.max_cost ?? plan.budget).toFixed(2)}. The GPU controller reserves this first and enforces it.`,
     ...(plan.gpu ? [`Uses ${plan.gpu} at US$${plan.price_per_hour.toFixed(2)} an hour, for up to ${plan.max_minutes} minutes.`] : []),
     "The rented computer and everything on it are deleted when training ends.",
+    "The GPU controller on this computer keeps its own copy of the recordings and the voice until you delete it.",
   ];
   $("cloud-details").replaceChildren(...details.map((textContent) => el("li", { textContent })));
   $("cloud-agree").checked = false;

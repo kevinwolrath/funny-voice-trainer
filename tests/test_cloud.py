@@ -1,0 +1,229 @@
+"""REQ-05/06/12 with the owner's revision: cloud runs go through cloud-gpu-controller.
+
+These tests run the real controller (HTTP API, budget ledger, scheduler) on its own
+offline simulator, and the simulated computer runs the real worker, which trains the
+miniature model. Nothing contacts RunPod. They need a checkout of the controller beside
+this one, or its path in CLOUD_GPU_CONTROLLER, and are skipped without it.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("torch")
+CONTROLLER = Path(os.environ.get("CLOUD_GPU_CONTROLLER") or Path(__file__).resolve().parents[2] / "cloud-gpu-controller")
+sys.path.append(str(CONTROLLER / "src"))
+pytest.importorskip("cloud_gpu_controller", reason="cloud-gpu-controller is not beside this checkout")
+
+from funny_voice_trainer import (  # noqa: E402
+    ApprovalRequired,
+    BackendError,
+    BackendUnavailable,
+    TrainingCancelled,
+    VoiceService,
+)
+from funny_voice_trainer import cloud, config  # noqa: E402
+from funny_voice_trainer.engines import SpeechT5Backend  # noqa: E402
+
+SECRETS = ("Secret Name", "Private line")
+
+
+def run_workload(workspace, spec, image):
+    """What the controller's pod agent does, on this computer."""
+    work = workspace / "work"
+    work.mkdir(exist_ok=True)
+    (workspace / "outputs").mkdir(exist_ok=True)
+    env = {**os.environ, **dict(spec.env), "CGC_INPUTS": str(workspace / "inputs"), "CGC_OUTPUTS": str(workspace / "outputs")}
+    command = [sys.executable, *spec.command[1:]]
+    done = subprocess.run(command, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+    return done.returncode, done.stdout
+
+
+@pytest.fixture
+def start_controller(tmp_path, monkeypatch):
+    from cloud_gpu_controller.app import ControllerApp
+    from cloud_gpu_controller.providers.simulator import SimulatorProvider
+
+    running = []
+
+    def start(**extra):
+        base = tmp_path / "controller"
+        base.mkdir()
+        (base / "policy.json").write_text(json.dumps({
+            "schema_version": 1,
+            "limits": {"max_hourly_rate_usd": "0.75", "max_runtime_minutes": 60, "max_gpus_per_job": 1, "max_concurrent_gpus": 1},
+            "budgets": {"global_usd": "2.00", "projects": {"funny-voice": "2.00"}},
+            "overhead": {"provisioning_minutes": 8, "teardown_minutes": 5, "container_start_minutes": 7,
+                         "model_download_mbps": 100, "transfer_mbps": 10, "default_output_mb": 1, "safety_margin_percent": 20},
+            "pricing": {"max_price_age_seconds": 900, "max_storage_rate_age_seconds": 7776000},
+            "storage": {"allow_persistent_storage": False, "allow_persistent_model_cache": False},
+            "live_mode_enabled": False,
+        }))
+        (base / "config.json").write_text(json.dumps({
+            "schema_version": 1, "install_id": "voicetest", "database": "controller.db", "policy": "policy.json", **extra,
+        }))
+        app = ControllerApp.from_config_file(base / "config.json")
+        app.use_provider(SimulatorProvider(
+            base / "sim.db", start_time=int(time.time()), time_scale=20, boot_seconds=1, billing_delay_seconds=1,
+            consistency_seconds=1, default_workload_seconds=1, runtime=run_workload,
+        ))
+        server, scheduler = app.serve(port=0), app.start_scheduler(0.05)
+        running.append((app, server, scheduler))
+        monkeypatch.setenv("CGC_SERVER", server.url)
+        monkeypatch.setenv("CGC_TOKEN", app.tokens.create("funny-voice", role="agent", projects=["funny-voice"]))
+        return app
+
+    yield start
+    for app, server, scheduler in running:
+        scheduler.stop()
+        server.shutdown()
+        app.db.close()
+
+
+@pytest.fixture
+def service(library, make_wav, tiny_engine):
+    for i, mood in enumerate(["normal", "angry"]):
+        library.add_recording("Secret Name", mood, make_wav(f"{i}.wav", 200 + 100 * i, 1.0), f"Private line {i}")
+    return VoiceService(library, [SpeechT5Backend(), cloud.CloudBackend(poll_seconds=0.05)])
+
+
+def cloud_train(service, **options):
+    return service.train("Secret Name", **{"device": "runpod", "budget": 2, "approved": True, "steps": 20, **options})
+
+
+def alive(app):
+    return [r for r in app.provider.list_resources() if r.status != "terminated"]
+
+
+def test_cloud_training_returns_a_voice_that_speaks_locally(service, start_controller, library, make_wav):
+    app = start_controller()
+    library.add_recording("Secret Name", "angry", make_wav("short.wav", 900, 0.2), "Private line too short")
+    messages = []
+    model = cloud_train(service, progress=messages.append)
+    assert (model.device, model.backend, model.moods) == ("runpod", "speecht5", ("angry", "normal"))
+    assert (model.details["steps"], model.details["clips"], model.details["gpu"]) == (20, 2, "NVIDIA RTX A4000")
+    assert service.speak("Secret Name", "angry", "A new phrase").stat().st_size > 44
+    (job,) = app.jobs.list()
+    assert (job.name, job.project, job.outcome) == ("funny-voice-train", "funny-voice", "succeeded")
+    assert alive(app) == []
+    # Names and dialogue stay out of everything the controller records in its database.
+    record = app.jobs.spec(job.job_id).canonical_json() + json.dumps(app.jobs.events(job.job_id)) + " ".join(messages)
+    assert "Step 20 of 20" in record
+    assert not any(secret in record for secret in SECRETS)
+
+
+def test_job_reserves_no_more_than_the_budget_and_keeps_nothing_in_the_cloud(service, start_controller):
+    app = start_controller()
+    plan = service.cloud_plan("Secret Name", 2)
+    assert (plan["gpu"], plan["price_per_hour"], plan["recordings"]) == ("NVIDIA RTX A4000", 0.25, 2)
+    assert 0 < plan["max_cost"] <= 2 and plan["max_minutes"] > 0
+    assert app.jobs.list() == []
+    cloud_train(service)
+    spec = app.jobs.spec(app.jobs.list()[0].job_id)
+    assert float(spec.limits.max_total_usd) <= 2 and float(spec.limits.max_hourly_rate_usd) <= 0.75
+    assert not spec.storage.persistent and not spec.model_cache.persistent and spec.resources.temp_volume_gb == 0
+
+
+def test_upload_leaves_out_names(service, tmp_path):
+    from funny_voice_trainer.backends import TrainingJob
+
+    dataset = service.library.export_dataset()
+    job = TrainingJob(service.library.get_speaker("Secret Name"), dataset, tmp_path, "runpod", print)
+    cloud._write_bundle(tmp_path / "b.zip", job)
+    with zipfile.ZipFile(tmp_path / "b.zip") as bundle:
+        assert not any(b"Secret Name" in bundle.read(name) for name in bundle.namelist())
+
+
+def test_nothing_is_submitted_without_approval_or_budget(service, start_controller):
+    app = start_controller()
+    with pytest.raises(ApprovalRequired):
+        cloud_train(service, approved=False)
+    with pytest.raises(BackendError, match="budget"):
+        cloud_train(service, budget=0.05)
+    assert app.jobs.list() == []
+
+
+def test_controller_budget_is_the_final_word(service, start_controller):
+    from cloud_gpu_controller.policy import Policy
+
+    app = start_controller()
+    policy = app.policy_store.load().model_dump(mode="json")
+    policy["budgets"] = {"global_usd": "0.10", "projects": {"funny-voice": "0.10"}}
+    app.policy_store.save(Policy.model_validate(policy))
+    with pytest.raises(BackendError, match="budget exceeded"):
+        cloud_train(service)
+    assert app.jobs.list() == [] and alive(app) == []
+
+
+def test_setup_problems_are_explained(service, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "PROJECT_ROOT", tmp_path)
+    monkeypatch.delenv("CGC_TOKEN", raising=False)
+    with pytest.raises(BackendUnavailable, match="CGC_TOKEN"):
+        cloud_train(service)
+    monkeypatch.setenv("CGC_TOKEN", "wrong")
+    monkeypatch.setenv("CGC_SERVER", "http://127.0.0.1:9")
+    with pytest.raises(BackendUnavailable, match="not running"):
+        cloud_train(service)
+    monkeypatch.setenv("CGC_SERVER", "http://example.com")
+    with pytest.raises(BackendUnavailable, match="https"):
+        cloud_train(service)
+
+
+def test_wrong_token_is_refused(service, start_controller, monkeypatch):
+    start_controller()
+    monkeypatch.setenv("CGC_TOKEN", "wrong")
+    with pytest.raises(BackendUnavailable, match="CGC_TOKEN"):
+        cloud_train(service)
+
+
+def finished(app):
+    for _ in range(200):
+        (job,) = app.jobs.list()
+        if job.state in ("TERMINATED", "RECONCILED"):
+            return job
+        time.sleep(0.05)
+    raise AssertionError(f"job stuck in {job.state}")
+
+
+def test_cancelling_ends_the_job(service, start_controller):
+    app = start_controller()
+
+    def stop(message):
+        if "Renting" in message or "Training" in message:
+            raise TrainingCancelled("stopped")
+
+    with pytest.raises(TrainingCancelled):
+        cloud_train(service, progress=stop)
+    assert finished(app).cancel_requested
+    assert alive(app) == [] and service.library.list_models() == []
+
+
+def test_failed_training_is_reported_and_cleaned_up(service, start_controller, monkeypatch, tmp_path):
+    app = start_controller()
+    monkeypatch.setenv("FUNNY_VOICE_BASE_MODEL", str(tmp_path / "nowhere"))
+    with pytest.raises(BackendError, match="base speech model"):
+        cloud_train(service)
+    assert finished(app).outcome == "failed"
+    assert alive(app) == [] and service.library.list_models() == []
+
+
+def test_nothing_is_rented_while_a_required_watchdog_is_unreachable(service, start_controller, tmp_path):
+    (tmp_path / "watchdog.token").write_text("x" * 64)
+    app = start_controller(watchdog={"url": "http://127.0.0.1:9", "token_file": str(tmp_path / "watchdog.token"),
+                                     "required": True, "timeout_seconds": 0.2})
+    seen = []
+
+    def stop(message):
+        seen.append(message)
+        if len(seen) > 6:
+            raise TrainingCancelled("stopped")
+
+    with pytest.raises(TrainingCancelled):
+        cloud_train(service, progress=stop)
+    assert finished(app).create_attempts == 0

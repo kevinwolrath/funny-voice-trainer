@@ -23,7 +23,7 @@ from test_service import RecordingBackend  # noqa: E402
 class CloudDouble(RecordingBackend):
     devices = ("local", "runpod")
 
-    def quote(self, budget):
+    def quote(self, budget, upload_bytes):
         return {"gpu": "Test GPU", "price_per_hour": 0.5, "max_minutes": 60}
 
 

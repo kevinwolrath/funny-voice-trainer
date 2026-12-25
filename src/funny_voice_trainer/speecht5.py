@@ -65,7 +65,8 @@ def _examples(dataset: Path, tokenizer, extractor, reduction: int, progress) -> 
         seconds = len(audio) / SAMPLE_RATE
         if not MIN_SECONDS <= seconds <= MAX_SECONDS:
             reason = "is silent" if not seconds else f"has {seconds:.1f}s of speech"
-            progress(f'Skipping "{row["text"][:40]}": it {reason}; clips need {MIN_SECONDS} to {MAX_SECONDS:.0f}s.')
+            # By ID, not words: cloud runs pass these messages through other programs' logs.
+            progress(f"Skipping recording {Path(row['audio']).stem}: it {reason}; clips need {MIN_SECONDS} to {MAX_SECONDS:.0f}s.")
             continue
         mel = extractor(audio_target=audio, sampling_rate=SAMPLE_RATE).input_values[0]
         examples.append(

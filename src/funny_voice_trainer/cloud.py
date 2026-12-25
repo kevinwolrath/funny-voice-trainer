@@ -1,0 +1,275 @@
+"""Fine-tuning on a rented GPU through cloud-gpu-controller.
+
+The controller, a separate program on this computer, holds the RunPod credentials and
+owns pricing, budgets, deadlines, its watchdog and deleting the rented computer. This
+module only builds a job, submits it with a project-scoped token and collects the voice.
+It is called only after explicit approval.
+"""
+
+import hashlib
+import http.client
+import json
+import shutil
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import uuid
+import zipfile
+from collections.abc import Callable
+from decimal import ROUND_UP, Decimal
+from importlib.metadata import version
+from pathlib import Path, PurePosixPath
+from urllib.parse import quote, urlsplit
+
+from .backends import SynthesisRequest, TrainingJob, TrainingResult, VoiceBackend
+from .config import setting
+from .engines import SpeechT5Backend, read_result
+from .errors import BackendError, BackendUnavailable
+
+DEFAULT_SERVER = "http://127.0.0.1:8785"
+PROJECT, JOB_NAME = "funny-voice", "funny-voice-train"
+IMAGE = "pytorch/pytorch:2.11.0-cuda12.8-cudnn9-runtime@sha256:eee11b3b3872a8c838e35ef48f08b2d5def2080902c7f666831310ca1a0ef2be"
+# At least 16 GB each. The cheapest one available within the rate limit is used.
+GPUS = ("NVIDIA RTX A4000", "NVIDIA RTX A5000", "NVIDIA A40", "NVIDIA RTX A6000", "NVIDIA L4")
+CLOUD_STEPS = 3000
+MAX_RUNTIME_MINUTES = 30
+MAX_HOURLY_RATE = "0.75"
+_MODEL_DOWNLOAD_GB = "1.5"  # Base model, vocoder and Python packages.
+_MAX_OUTPUT_MB = 700
+_PACKAGES = ("transformers", "safetensors", "sentencepiece", "soundfile", "soxr")
+_RESULT_SUFFIXES = {".json", ".safetensors", ".model", ".txt"}  # No formats that can run code when loaded.
+_STAGES = {
+    "RESERVED": "Waiting for the GPU controller...",
+    "PROVISIONING": "Renting the computer...",
+    "RUNNING": "Training on the rented computer...",
+    "COLLECTING": "Collecting the voice...",
+    "TERMINATING": "Deleting the rented computer...",
+}
+_ENDED = {"TERMINATED", "RECONCILED", "REJECTED"}
+
+
+class _Refused(BackendError):
+    def __init__(self, status: int, detail: str):
+        super().__init__(f"The GPU controller refused: {detail}")
+        self.status = status
+
+
+def job_spec(gpu: str, max_total_usd: str, inputs: list[dict]) -> dict:
+    """The complete request to the controller. Contains no names or dialogue."""
+    return {
+        "schema_version": 1,
+        "name": JOB_NAME,
+        "project": PROJECT,
+        "image": IMAGE,
+        "command": ["python3", "../inputs/cloud_worker.py"],
+        "resources": {"gpu_type": gpu, "gpu_count": 1, "container_disk_gb": 30, "temp_volume_gb": 0},
+        "limits": {
+            "max_runtime_minutes": MAX_RUNTIME_MINUTES,
+            "max_total_usd": max_total_usd,
+            "max_hourly_rate_usd": MAX_HOURLY_RATE,
+            "max_output_mb": _MAX_OUTPUT_MB,
+        },
+        "inputs": inputs,
+        "outputs": [{"path": "voice.zip", "required": True}],
+        "checkpoints": None,
+        "model_cache": {"download_gb": _MODEL_DOWNLOAD_GB, "persistent": False},
+        "storage": {"persistent": False},
+        "env": {},
+    }
+
+
+class CloudBackend(VoiceBackend):
+    name = SpeechT5Backend.name  # Voices trained here are ordinary SpeechT5 voices, spoken locally.
+    devices = ("runpod",)
+
+    def __init__(self, poll_seconds: float = 3.0):
+        self._poll = poll_seconds
+
+    def check_ready(self) -> None:
+        """Check settings only: the website asks this every second."""
+        if not setting("CGC_TOKEN"):
+            raise BackendUnavailable(
+                "Cloud training needs the GPU controller. Add its CGC_TOKEN to the .env file; the README explains how."
+            )
+        server = urlsplit(self._server())
+        if server.scheme != "https" and server.hostname not in ("127.0.0.1", "localhost", "::1"):
+            raise BackendUnavailable("CGC_SERVER must use https unless the GPU controller is on this computer.")
+
+    def synthesize(self, request: SynthesisRequest) -> None:
+        raise BackendUnavailable("Speech is generated on this computer, not on RunPod.")
+
+    def quote(self, budget: float, upload_bytes: int) -> dict:
+        """The cheapest suitable computer and the controller's worst-case cost for it."""
+        self.check_ready()
+        inputs = [{"path": "bundle.zip", "sha256": "0" * 64, "size_bytes": upload_bytes}]
+        offers, problem = [], None
+        for gpu in GPUS:
+            try:
+                estimate = self._json("POST", "/v1/estimate", {"spec": job_spec(gpu, str(budget), inputs)})
+            except _Refused as error:
+                if error.status not in (422, 503):  # Over a limit, or no price for this one right now.
+                    raise
+                problem = problem or error
+            else:
+                offers.append((Decimal(estimate["total_usd"]), gpu, estimate))
+        if not offers:
+            raise BackendError(f"No suitable computer is available within the US${budget:.2f} budget. {problem}")
+        cost, gpu, estimate = min(offers, key=lambda offer: offer[0])
+        return {
+            "gpu": gpu,
+            "price_per_hour": float(estimate["hourly_rate_usd"]),
+            "max_minutes": -(-estimate["billable_seconds"] // 60),
+            "max_cost": float(min(cost.quantize(Decimal("0.01"), ROUND_UP), Decimal(str(budget)))),
+        }
+
+    def train(self, job: TrainingJob) -> TrainingResult:
+        if job.budget is None:
+            raise BackendError("A cloud run needs a budget.")
+        # Outside the output folder, which becomes the saved model.
+        with tempfile.TemporaryDirectory(dir=job.output_dir.parent) as folder:
+            bundle = Path(folder) / "bundle.zip"
+            _write_bundle(bundle, job)
+            files = [bundle, Path(__file__).with_name("cloud_worker.py")]
+            plan = self.quote(job.budget, sum(path.stat().st_size for path in files))
+            inputs = [{"path": p.name, "sha256": _sha256(p), "size_bytes": p.stat().st_size} for p in files]
+            job.progress(f"Asking the GPU controller for {plan['gpu']}, at most US${plan['max_cost']:.2f}...")
+            request = {
+                "spec": job_spec(plan["gpu"], f"{plan['max_cost']:.2f}", inputs),
+                "idempotency_key": uuid.uuid4().hex,  # A repeated request returns the same job.
+            }
+            job_id = self._persist(lambda: self._json("POST", "/v1/jobs", request))["job_id"]
+            try:
+                for path in files:
+                    job.progress("Handing the recordings to the GPU controller...")
+                    target = f"/v1/jobs/{job_id}/inputs?path={quote(path.name)}"
+                    self._persist(lambda: self._send("PUT", target, path.read_bytes()))
+                record = self._follow(job_id, job.progress)
+            except BaseException:
+                self._cancel(job_id)
+                raise
+            if record["outcome"] != "succeeded":
+                raise BackendError(self._explain(job_id, record))
+            archive = Path(folder) / "voice.zip"
+            self._download(job_id, archive)
+            _extract(archive, job.output_dir)
+        result = read_result(job.output_dir)
+        return TrainingResult(result.moods, {**result.details, "gpu": plan["gpu"], "cloud_job": job_id})
+
+    def _follow(self, job_id: str, progress: Callable[[str], None]) -> dict:
+        """Wait until the controller confirms that the rented computer is gone."""
+        stage, last = None, 0.0
+        while True:
+            record = self._persist(lambda: self._json("GET", f"/v1/jobs/{job_id}"))
+            if record["state"] in _ENDED:
+                return record
+            if record["state"] != stage:
+                stage, last = record["state"], time.monotonic()
+                progress(_STAGES.get(stage, stage))
+            elif time.monotonic() - last > self._poll * 4:  # Also gives the user a chance to cancel.
+                last = time.monotonic()
+                progress("Still working...")
+            time.sleep(self._poll)
+
+    def _cancel(self, job_id: str) -> None:
+        try:
+            self._persist(lambda: self._json("POST", f"/v1/jobs/{job_id}/cancel", {}))
+        except BackendError as error:
+            raise BackendError(
+                f"The GPU controller could not be told to stop job {job_id}. Its supervisor and watchdog still end the job"
+                f" at its deadline, but check it now with: cgc status {job_id}, or at console.runpod.io. ({error})"
+            ) from error
+
+    def _explain(self, job_id: str, record: dict) -> str:
+        events = self._persist(lambda: self._json("GET", f"/v1/jobs/{job_id}/logs"))["events"]
+        logs = [event["message"] for event in events if event["message"].startswith("workload log tail:")]
+        detail = logs[-1][-1500:].strip() if logs else record["error"] or "no reason was given"
+        return f"Cloud training ended without a voice ({record['outcome']}): {detail}"
+
+    def _download(self, job_id: str, target: Path) -> None:
+        outputs = self._persist(lambda: self._json("GET", f"/v1/jobs/{job_id}/manifest"))["outputs"]
+        (entry,) = [output for output in outputs if output["path"] == "voice.zip"]
+        self._persist(lambda: self._send("GET", f"/v1/jobs/{job_id}/outputs?path=voice.zip", save_to=target))
+        if _sha256(target) != entry["sha256"]:
+            raise BackendError("The downloaded voice was damaged. Nothing was saved.")
+
+    @staticmethod
+    def _server() -> str:
+        return (setting("CGC_SERVER") or DEFAULT_SERVER).rstrip("/")
+
+    def _persist(self, action: Callable):
+        """Ride out a restart of the controller."""
+        for attempt in range(8):
+            try:
+                return action()
+            except BackendUnavailable:
+                if attempt == 7:
+                    raise
+                time.sleep(min(self._poll * (attempt + 1), 15))
+        raise AssertionError("unreachable")
+
+    def _json(self, method: str, path: str, body: dict | None = None) -> dict:
+        return json.loads(self._send(method, path, None if body is None else json.dumps(body).encode()))
+
+    def _send(self, method: str, path: str, body: bytes | None = None, save_to: Path | None = None) -> bytes:
+        request = urllib.request.Request(
+            self._server() + path, body, {"Authorization": f"Bearer {setting('CGC_TOKEN')}"}, method=method
+        )
+        # Straight to the controller: a system proxy must not see recordings.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=300) as response:
+                if save_to is None:
+                    return response.read()
+                with save_to.open("wb") as output:
+                    shutil.copyfileobj(response, output)
+                return b""
+        except urllib.error.HTTPError as error:
+            try:
+                detail = str(json.loads(error.read())["error"])
+            except (ValueError, KeyError, TypeError):
+                detail = str(error.reason)
+            if error.code in (401, 403):
+                detail += ". Check CGC_TOKEN in the .env file"
+                raise BackendUnavailable(f"The GPU controller refused: {detail}.") from error
+            raise _Refused(error.code, detail) from error
+        except (OSError, http.client.HTTPException) as error:
+            raise BackendUnavailable(
+                f"The GPU controller is not running at {self._server()}. Start it, or train on this computer. ({error})"
+            ) from error
+
+
+def _sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _write_bundle(path: Path, job: TrainingJob) -> None:
+    """Pack the code, audio and dialogue. Names and other metadata stay on this computer."""
+    source = Path(__file__).parent
+    options = {
+        "steps": job.steps or CLOUD_STEPS,
+        "requirements": [f"{package}=={version(package)}" for package in _PACKAGES],
+    }
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("job.json", json.dumps(options))
+        for module in source.glob("*.py"):
+            bundle.write(module, f"src/{source.name}/{module.name}")
+        rows = []
+        for line in (job.dataset.path / "metadata.jsonl").read_text(encoding="utf-8").splitlines():
+            row = json.loads(line)
+            rows.append(json.dumps({key: row[key] for key in ("audio", "text", "mood")}))
+            bundle.write(job.dataset.path / row["audio"], f"dataset/{row['audio']}")
+        bundle.writestr("dataset/metadata.jsonl", "\n".join(rows))
+
+
+def _extract(archive: Path, folder: Path) -> None:
+    with zipfile.ZipFile(archive) as result:
+        for entry in result.infolist():
+            path = PurePosixPath(entry.filename)
+            if path.is_absolute() or ".." in path.parts or "\\" in entry.filename or path.suffix not in _RESULT_SUFFIXES:
+                raise BackendError(f"The rented computer returned an unexpected file: {entry.filename}")
+            target = folder.joinpath(*path.parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with result.open(entry) as source, target.open("wb") as output:
+                shutil.copyfileobj(source, output)

@@ -49,8 +49,8 @@ class VoiceBackend(ABC):
     def check_ready(self) -> None:
         """Raise BackendUnavailable if dependencies or hardware are missing."""
 
-    def quote(self, budget: float) -> dict:
-        """Cloud engines only: hardware, hourly price and time limit within ``budget``."""
+    def quote(self, budget: float, upload_bytes: int) -> dict:
+        """Cloud engines only: hardware, hourly price, time limit and worst-case cost within ``budget``."""
         return {}
 
     @abstractmethod
@@ -62,7 +62,7 @@ class VoiceBackend(ABC):
 
 def default_backends() -> list[VoiceBackend]:
     """Installed engines in order of preference; empty without the ``speech`` extra."""
+    from .cloud import CloudBackend
     from .engines import SpeechT5Backend, speech_installed
-    from .runpod import RunPodBackend
 
-    return [SpeechT5Backend(), RunPodBackend()] if speech_installed() else []
+    return [SpeechT5Backend(), CloudBackend()] if speech_installed() else []

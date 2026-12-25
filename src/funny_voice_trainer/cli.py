@@ -70,9 +70,6 @@ def build_parser() -> argparse.ArgumentParser:
     export = command("export", "write a labelled dataset into the data directory", speaker=False)
     export.add_argument("--speaker", action="append", help="repeat for several speakers (default: everyone)")
 
-    cleanup = command("cloud-cleanup", "find rented RunPod computers left over from training", speaker=False)
-    cleanup.add_argument("--yes", action="store_true", help="delete them; this stops any training still using them")
-
     command("consent", "record that the speaker, and a parent for a minor, agrees")
     rename = command("rename-speaker", "rename a speaker, keeping their recordings")
     rename.add_argument("--to", required=True, help="new name")
@@ -122,19 +119,6 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
             print(f"  line {problem.row}, {problem.file or '(no file)'}: {problem.reason}", file=sys.stderr)
         if report.problems:
             raise InvalidInput(f"{len(report.problems)} rows were not imported. Fix them and import again.")
-    elif args.command == "cloud-cleanup":
-        from .runpod import RunPodBackend
-
-        cloud = RunPodBackend()
-        pods = cloud.leftovers()
-        for pod in pods:
-            if args.yes:
-                cloud.terminate(pod["id"])
-            print(f"{'Deleted' if args.yes else 'Found'} {pod['id']} ({pod['status']}, US${pod['cost']:.2f} an hour)")
-        if not pods:
-            print("No rented computers are left over.")
-        elif not args.yes:
-            print("Run again with --yes to delete them.")
     elif args.command == "list":
         _list(args, library)
     elif args.command == "train":

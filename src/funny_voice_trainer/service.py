@@ -108,7 +108,7 @@ class VoiceService:
             "recordings": len(recordings),
             "upload_mb": round(size / 1e6, 1),
             "budget": budget,
-            **backend.quote(budget),
+            **backend.quote(budget, size),
         }
 
     def _backend_for(self, device: str) -> VoiceBackend:

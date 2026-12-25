@@ -42,6 +42,7 @@ async function open(args, permissions) {
   await page.setInputFiles("#file", wav);
   await page.click("#save:enabled");
   await page.getByText("Saved a grumpy robot clip").waitFor();
+  await page.locator("article", { hasText: "Zoë the Great" }).locator("li").nth(1).waitFor(); // The list refreshes after the message.
   assert.equal(await page.locator("article", { hasText: "Zoë the Great" }).locator("li").count(), 2);
 
   await page.click("#bulk summary");
