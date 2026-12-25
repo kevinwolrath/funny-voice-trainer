@@ -61,6 +61,41 @@ def test_common_spreadsheet_variations(library, folder, text, encoding):
     assert labels(import_folder(library, folder)) == [("Zoë", "sad", "Très bien")]
 
 
+INDEX = "file,length (s),transcript,delivery,how delivery was judged,how the voice sounds (measured),background left,speaker,speaker match"
+
+
+@pytest.mark.parametrize("delimiter", [",", "\t"])
+def test_voice_index_format(library, folder, delimiter):
+    """Owner's index file: delivery is the mood; the measurements are not needed."""
+    row = 'a.wav,2.0,"Pancakes, hooray!",Excited,by ear,"high, fast",none,Kevin,0.93'
+    if delimiter == "\t":
+        row = "a.wav\t2.0\tPancakes, hooray!\tExcited\tby ear\thigh, fast\tnone\tKevin\t0.93"
+    write(folder, INDEX.replace(",", delimiter) + "\n" + row + "\n")
+    report = import_folder(library, folder)
+    assert report.problems == []
+    assert labels(report) == [("Kevin", "excited", "Pancakes, hooray!")]
+
+
+def test_voice_index_with_blank_delivery_is_reported(library, folder):
+    write(folder, INDEX + "\na.wav,2.0,Hello,,,,,Kevin,\nb.wav,,Hi,happy,,,,Kevin,\n")
+    report = import_folder(library, folder)
+    assert [p.row for p in report.problems] == [2]
+    assert labels(report) == [("Kevin", "happy", "Hi")]
+
+
+def test_neutral_is_imported_as_normal(library, folder):
+    write(folder, INDEX + "\na.wav,1.92,Hello,Neutral,script,high pitch,effects,Kevin,0.59\n")
+    assert labels(import_folder(library, folder)) == [("Kevin", "normal", "Hello")]
+
+
+def test_unquoted_comma_is_reported_not_shifted(library, folder):
+    write(folder, INDEX + "\na.wav,2.0,Hello, Kevin,sad,script,low,none,Kevin,0.9\nb.wav,2.0,Hi,sad,script,low,none,Kevin,0.9,,\n")
+    report = import_folder(library, folder)
+    assert [(p.row, p.file) for p in report.problems] == [(2, "a.wav")]
+    assert "quotes" in report.problems[0].reason
+    assert labels(report) == [("Kevin", "sad", "Hi")]
+
+
 def test_bad_rows_are_reported_and_good_rows_kept(library, folder, tmp_path, make_wav):
     make_wav("secret.wav", 800)
     (folder / "broken.wav").write_bytes(b"nope")

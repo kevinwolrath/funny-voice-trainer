@@ -12,9 +12,12 @@ from .library import Recording, VoiceLibrary
 COLUMNS = {
     "file": {"file", "filename", "filepath", "path", "audio", "audiofile", "wav", "clip", "recording"},
     "speaker": {"speaker", "speakername", "name", "who", "voice", "person"},
-    "mood": {"mood", "emotion", "style", "tone", "feeling"},
+    "mood": {"mood", "delivery", "emotion", "style", "tone", "feeling"},
     "text": {"text", "transcript", "transcription", "dialogue", "dialog", "words", "sentence", "line"},
 }
+
+# Other words for a built-in mood, so the same delivery is not trained as two moods.
+MOOD_SYNONYMS = {"neutral": "normal"}
 
 
 @dataclass(frozen=True)
@@ -58,8 +61,11 @@ def import_folder(
         try:
             if not row["file"]:
                 raise InvalidInput("The file name is blank.")
+            if row["shifted"]:
+                raise InvalidInput("This line has more columns than the headings. Put quotes around text containing commas.")
             path = _locate(row["file"], folder, files)
-            added.append(library.add_recording(row["speaker"], row["mood"], path, row["text"], consent=consent))
+            mood_label = MOOD_SYNONYMS.get(row["mood"].lower(), row["mood"])
+            added.append(library.add_recording(row["speaker"], mood_label, path, row["text"], consent=consent))
         except ConflictError:
             already_present += 1
         except VoiceError as error:
@@ -81,7 +87,7 @@ def _find_csv(folder: Path, csv_file: str | Path | None) -> Path:
     return found[0]
 
 
-def _read_rows(path: Path, speaker: str | None, mood: str | None) -> list[tuple[int, dict[str, str]]]:
+def _read_rows(path: Path, speaker: str | None, mood: str | None) -> list[tuple[int, dict]]:
     raw = path.read_bytes()
     try:
         text = raw.decode("utf-8-sig")
@@ -100,7 +106,7 @@ def _read_rows(path: Path, speaker: str | None, mood: str | None) -> list[tuple[
         missing = [field for field, at in positions.items() if at is None and not defaults.get(field)]
         if missing:
             raise InvalidInput(
-                f"{path.name} needs a heading row with file, speaker, mood and text. Missing: {', '.join(missing)}."
+                f"{path.name} needs a heading row with file, transcript, delivery (or mood) and speaker. Missing: {', '.join(missing)}."
             )
         rows = []
         for cells in reader:
@@ -110,6 +116,8 @@ def _read_rows(path: Path, speaker: str | None, mood: str | None) -> list[tuple[
                 field: (cells[at].strip() if at is not None and at < len(cells) else "") or defaults.get(field) or ""
                 for field, at in positions.items()
             }
+            # Usually an unquoted comma in the transcript, which would shift every later label.
+            row["shifted"] = any(cell.strip() for cell in cells[len(headings):])
             rows.append((reader.line_num, row))
     except csv.Error as error:
         raise InvalidInput(f"{path.name} could not be read as CSV: {error}") from error

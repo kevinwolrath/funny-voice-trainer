@@ -45,10 +45,11 @@
   <details id="bulk">
     <summary>Add a whole folder at once</summary>
     <form id="import-form">
-      <p class="hint">Put your audio files and one CSV file in a folder. The CSV needs these headings, with one line per clip:</p>
-      <pre>file,speaker,mood,text
-clip1.wav,Kevin,angry,Clean your bedroom!
-clip2.wav,Kevin,happy,"Pancakes, hooray!"</pre>
+      <p class="hint">Put your audio files and one CSV file in a folder. Use these headings, with one line per clip. Delivery is the mood:</p>
+      <pre>file,length (s),transcript,delivery,how delivery was judged,how the voice sounds (measured),background left,speaker,speaker match
+clip1.wav,2.4,Clean your bedroom!,angry,script,low pitch,none,Kevin,0.95
+clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pre>
+      <p class="hint">Only file, transcript, delivery and speaker must be filled in. The other columns are not saved.</p>
       <label for="folder">Folder</label>
       <input type="file" id="folder" webkitdirectory multiple required>
       <p id="folder-summary" class="hint"></p>

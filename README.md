@@ -25,12 +25,12 @@ A voice only has the moods it was trained on. Aim for at least three minutes of 
 Put the audio files and one CSV in a folder, then use **Add a whole folder at once** on the Record page, or `python voice.py import --folder "C:\clips"`.
 
 ```csv
-file,speaker,mood,text
-clip1.wav,Kevin,angry,Clean your bedroom!
-angry/clip2.mp3,Kevin,happy,"Pancakes, hooray!"
+file,length (s),transcript,delivery,how delivery was judged,how the voice sounds (measured),background left,speaker,speaker match
+clip1.wav,2.4,Clean your bedroom!,angry,script,low pitch,none,Kevin,0.95
+angry/clip2.mp3,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91
 ```
 
-`text` must be the exact words spoken. Files saved by Excel work, columns can be in any order, and common alternative headings such as filename, name, emotion and transcript are understood. Rows with problems are listed and the rest are added. Fix them and add the folder again: clips already in the library are skipped.
+Only `file`, `transcript`, `delivery` and `speaker` must be filled in; the other columns are optional and are not saved. `delivery` is the mood (`neutral` is imported as `normal`), and `transcript` must be the exact words spoken. Files saved by Excel work, columns can be in any order, and common alternative headings such as filename, name, mood and text are understood. Rows with problems are listed and the rest are added. Fix them and add the folder again: clips already in the library are skipped.
 
 ## Train on RunPod
 
