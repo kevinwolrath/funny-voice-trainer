@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .audio import inspect_wav
 from .backends import SynthesisRequest, TrainingJob, VoiceBackend, default_backends
-from .config import max_budget_usd
+from .config import DEFAULT_BUDGET_USD, max_budget_usd
 from .errors import ApprovalRequired, BackendError, BackendUnavailable, InvalidInput, NotFound, VoiceError
 from .library import Model, Speaker, VoiceLibrary, clean_mood, clean_text
 
@@ -190,7 +190,9 @@ class VoiceService:
                 raise InvalidInput("Budget only applies to the runpod device.")
             return None
         cap = max_budget_usd()
-        amount = cap if budget is None else budget
-        if not (math.isfinite(amount) and 0 < amount <= cap):
-            raise InvalidInput(f"Budget must be more than US$0 and at most US${cap:.2f}.")
+        amount = budget if budget is not None else DEFAULT_BUDGET_USD if cap is None else min(cap, DEFAULT_BUDGET_USD)
+        if not (math.isfinite(amount) and amount > 0):
+            raise InvalidInput("Budget must be more than US$0.")
+        if cap is not None and amount > cap:
+            raise InvalidInput(f"Budget must be at most US${cap:.2f}, the limit in the .env file.")
         return amount

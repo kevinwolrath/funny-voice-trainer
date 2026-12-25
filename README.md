@@ -44,7 +44,7 @@ cgc admin token-create --config admin-config.json --name funny-voice-app --proje
 
 The controller refuses real jobs until its owner completes the live approval steps in its own documentation. The watchdog, supervisor and `cgc serve` must be running during a job. The job is always named `funny-voice-train`.
 
-**Each run.** The app shows what will be uploaded, the computer's price and the worst-case cost, and an adult must approve. The limit is US$2 per run unless you change it, and the controller's own limits always apply as well. The recordings, their words and their moods are uploaded; speaker names are not. The finished voice is downloaded, and speech is always generated on your own computer.
+**Each run.** The app shows what will be uploaded, the computer's price and the worst-case cost, and an adult must approve. The most a run may spend starts at US$2, and you can change it for each run on the Train page or with `--budget`. The controller's own limits always apply as well: raise its project and global budgets too if you want to spend more than they allow. The recordings, their words and their moods are uploaded; speaker names are not. The finished voice is downloaded, and speech is always generated on your own computer.
 
 The controller deletes the rented computer when training finishes, fails or is stopped, and at the deadline even if this app is closed. To check, run `cgc jobs`.
 

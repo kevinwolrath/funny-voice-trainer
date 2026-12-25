@@ -183,8 +183,8 @@ function drawTrain() {
   }
   const device = document.querySelector("[name=device]:checked").value;
   $("budget-row").hidden = device !== "runpod";
-  $("budget").max = state.max_budget;
-  if (!$("budget").value) $("budget").value = state.max_budget;
+  $("budget").max = state.max_budget ?? "";
+  if (!$("budget").value) $("budget").value = Math.min(state.default_budget, state.max_budget ?? Infinity);
   const job = state.job;
   const running = job.status === "running";
   $("start-training").disabled = running || !s?.count || Boolean(state.problems[device]);

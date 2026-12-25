@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .backends import VoiceBackend
-from .config import max_budget_usd
+from .config import DEFAULT_BUDGET_USD, max_budget_usd
 from .errors import (
     ApprovalRequired,
     BackendUnavailable,
@@ -175,6 +175,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
             "speakers": speakers,
             "moods": library.list_moods(),
             "job": runner.state(),
+            "default_budget": DEFAULT_BUDGET_USD,
             "max_budget": max_budget_usd(),
             "problems": {device: service.device_problem(device) for device in ("local", "runpod")},
         }

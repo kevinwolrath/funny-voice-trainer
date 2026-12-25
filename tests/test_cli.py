@@ -89,7 +89,7 @@ def test_exit_codes_distinguish_failures(run, make_wav, tmp_path, capsys):
     assert run("train", "--speaker", "Nobody") == 3
     assert run("add", "--speaker", "Kevin", "--mood", "sad", "--file", make_wav(), "--text", "Hi") == 0
     assert run("train", "--speaker", "Kevin", "--device", "local", backends=[]) == 4
-    assert run("train", "--speaker", "Kevin", "--device", "runpod", "--budget", "50") == 2
+    assert run("train", "--speaker", "Kevin", "--device", "runpod", "--budget", "0") == 2
     assert run("train", "--speaker", "Kevin", "--device", "runpod", "--budget", "2") == 5
     broken = RecordingBackend()
     broken.fail = True

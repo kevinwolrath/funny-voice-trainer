@@ -137,7 +137,7 @@ def test_cloud_needs_approval_and_budget(client, backend, make_wav):
     plan = client.post("/api/cloud-plan", json=request).json()
     assert (plan["recordings"], plan["budget"], plan["gpu"]) == (1, 2, "Test GPU")
     assert client.post("/api/train", json=request).status_code == 403
-    assert client.post("/api/train", json={**request, "budget": 9, "approved": True}).status_code == 422
+    assert client.post("/api/train", json={**request, "budget": 0, "approved": True}).status_code == 422
     assert backend.jobs == []
     assert client.post("/api/train", json={**request, "approved": True}).status_code == 202
     assert wait(client)["status"] == "done"

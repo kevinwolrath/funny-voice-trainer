@@ -121,11 +121,21 @@ def test_without_a_backend_nothing_is_faked(library, service, tmp_path):
     assert not (library.root / "datasets").exists() or not any((library.root / "datasets").iterdir())
 
 
-@pytest.mark.parametrize("budget", [0, -1, 2.01, float("nan"), float("inf")])
-def test_cloud_budget_is_capped(service, backend, budget):
+@pytest.mark.parametrize("budget", [0, -1, float("nan"), float("inf")])
+def test_cloud_budget_must_be_a_real_amount(service, backend, budget):
     with pytest.raises(InvalidInput, match="[Bb]udget"):
         service.train("Kevin", device="runpod", budget=budget)
     assert backend.jobs == []
+
+
+@pytest.mark.parametrize("budget, expected", [(None, 2), (0.5, 0.5), (5, 5)])
+def test_cloud_budget_defaults_to_two_dollars_and_can_be_changed(service, backend, monkeypatch, budget, expected):
+    """Owner revision 2026-12-26: US$2 is the default, not a fixed cap."""
+    backend.devices = ("local", "runpod")
+    seen, train = [], backend.train
+    monkeypatch.setattr(backend, "train", lambda job: seen.append(job.budget) or train(job))
+    service.train("Kevin", device="runpod", budget=budget, approved=True)
+    assert seen == [expected]
 
 
 def test_cloud_budget_cap_is_configurable(service, monkeypatch):

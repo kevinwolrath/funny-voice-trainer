@@ -40,9 +40,14 @@ def resolve_data_root(explicit: str | Path | None = None) -> Path:
     return root
 
 
-def max_budget_usd() -> float:
-    """Spending cap for one cloud experiment."""
-    raw = setting("FUNNY_VOICE_MAX_BUDGET_USD") or "2"
+DEFAULT_BUDGET_USD = 2.0
+
+
+def max_budget_usd() -> float | None:
+    """The optional fixed limit for one cloud run. Without it, the user chooses each time."""
+    raw = setting("FUNNY_VOICE_MAX_BUDGET_USD")
+    if raw is None:
+        return None
     try:
         cap = float(raw)
     except ValueError:
