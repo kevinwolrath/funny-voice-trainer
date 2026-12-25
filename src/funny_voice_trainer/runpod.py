@@ -168,7 +168,7 @@ class RunPodBackend(VoiceBackend):
             "disk": 30,
             "ports": ["8000/http"],
             "env": {"WORKER_TOKEN": token, "WORKER_SECONDS": str(seconds)},
-            "entrypoint": ["python3"],
+            "entrypoint": ["python"],
             "cmd": ["-u", "-c", Path(__file__).with_name("cloud_worker.py").read_text(encoding="utf-8")],
             "restarts": {"policy": "NEVER", "terminateOnExit": True},
             "stopAt": (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat(timespec="seconds"),

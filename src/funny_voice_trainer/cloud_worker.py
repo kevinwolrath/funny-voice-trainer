@@ -69,7 +69,13 @@ def train():
         with zipfile.ZipFile(BUNDLE) as bundle:
             bundle.extractall(folder)
         options = json.loads((folder / "job.json").read_text(encoding="utf-8"))
-        environment = {**os.environ, "PYTHONPATH": str(folder / "src"), "PIP_BREAK_SYSTEM_PACKAGES": "1", "PYTHONIOENCODING": "utf-8"}
+        environment = {
+            **os.environ,
+            "PYTHONPATH": str(folder / "src"),
+            "PYTHONIOENCODING": "utf-8",
+            "PIP_BREAK_SYSTEM_PACKAGES": "1",
+            "HF_HUB_ENABLE_HF_TRANSFER": "0",  # The image turns on a downloader it does not include.
+        }
         missing = [r for r in options["requirements"] if not installed(r)]
         if missing:
             log("Installing the speech tools...")
