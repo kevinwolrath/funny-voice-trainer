@@ -1,0 +1,210 @@
+"""REQ-06/12/16 orchestration: preflight, versioning, routing and isolation.
+
+RecordingBackend is a test double for the orchestration contract only. It says
+nothing about real training or speech; test_real_backend covers that.
+"""
+
+import json
+import wave
+
+import pytest
+
+from funny_voice_trainer import (
+    ApprovalRequired,
+    BackendError,
+    BackendUnavailable,
+    InvalidInput,
+    NotFound,
+    TrainingResult,
+    VoiceBackend,
+    VoiceLibrary,
+    VoiceService,
+    default_backends,
+)
+
+
+class RecordingBackend(VoiceBackend):
+    name = "test-double"
+    devices = ("local",)
+
+    def __init__(self):
+        self.jobs, self.requests, self.fail = [], [], False
+
+    def train(self, job):
+        rows = (job.dataset.path / "metadata.jsonl").read_text(encoding="utf-8").splitlines()
+        self.jobs.append([json.loads(row) for row in rows])
+        (job.output_dir / "weights.bin").write_bytes(b"partial")
+        if self.fail:
+            raise RuntimeError("out of memory")
+        job.progress("halfway")
+        return TrainingResult(moods=sorted({r["mood"] for r in self.jobs[-1]}), details={"steps": 1})
+
+    def synthesize(self, request):
+        self.requests.append(request)
+        assert (request.model_dir / "weights.bin").is_file()
+        if self.fail:
+            request.output_path.write_bytes(b"garbage")
+            return
+        with wave.open(str(request.output_path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\1\0" * 1600)
+
+
+@pytest.fixture
+def backend():
+    return RecordingBackend()
+
+
+@pytest.fixture
+def service(library, backend, make_wav):
+    library.add_recording("Kevin", "angry", make_wav("ka.wav", 200), "Same words")
+    library.add_recording("Kevin", "sarcastic", make_wav("ks.wav", 300), "Oh great")
+    library.add_recording("Steve", "happy", make_wav("sh.wav", 400), "Same words")
+    return VoiceService(library, [backend])
+
+
+def test_training_uses_only_the_selected_speaker_and_accumulates(service, backend, make_wav):
+    messages = []
+    first = service.train("Kevin", progress=messages.append)
+    assert {r["speaker"] for r in backend.jobs[0]} == {"Kevin"}
+    assert messages == ["halfway"]
+    service.library.add_recording("Kevin", "happy", make_wav("new.wav", 500), "More")
+    second = service.train("Kevin")
+    assert [len(job) for job in backend.jobs] == [2, 3]
+    assert (first.version, second.version) == (1, 2)
+    assert first.path != second.path and first.path.is_dir()
+    assert service.library.list_models("Steve") == []
+    assert VoiceLibrary(service.library.root).list_models("Kevin") == [first, second]
+
+
+def test_failed_training_keeps_existing_models_and_leaves_no_partials(service, backend):
+    good = service.train("Kevin")
+    datasets = list((service.library.root / "datasets").iterdir())
+    backend.fail = True
+    with pytest.raises(BackendError, match="out of memory"):
+        service.train("Kevin")
+    assert service.library.list_models("Kevin") == [good]
+    assert (good.path / "weights.bin").is_file()
+    assert [p for p in (service.library.root / "models").iterdir()] == [good.path]
+    assert list((service.library.root / "datasets").iterdir()) == datasets
+
+
+def test_training_preflight(service, library, backend):
+    with pytest.raises(NotFound):
+        service.train("Nobody")
+    library.create_speaker("Bob")
+    with pytest.raises(InvalidInput, match="no recordings"):
+        service.train("Bob")
+    with pytest.raises(InvalidInput):
+        service.train("Kevin", device="mainframe")
+    recording = library.list_recordings("Kevin")[0]
+    library.audio_path(recording).unlink()
+    with pytest.raises(InvalidInput, match="missing"):
+        service.train("Kevin")
+    assert backend.jobs == []
+
+
+def test_without_a_backend_nothing_is_faked(library, service, tmp_path):
+    bare = VoiceService(library, [])
+    with pytest.raises(BackendUnavailable):
+        bare.train("Kevin")
+    assert library.list_models() == []
+    assert not (library.root / "datasets").exists() or not any((library.root / "datasets").iterdir())
+
+
+@pytest.mark.parametrize("budget", [0, -1, 2.01, float("nan"), float("inf")])
+def test_cloud_budget_is_capped(service, backend, budget):
+    with pytest.raises(InvalidInput, match="[Bb]udget"):
+        service.train("Kevin", device="runpod", budget=budget)
+    assert backend.jobs == []
+
+
+def test_cloud_budget_cap_is_configurable(service, monkeypatch):
+    monkeypatch.setenv("FUNNY_VOICE_MAX_BUDGET_USD", "1")
+    with pytest.raises(InvalidInput, match="[Bb]udget"):
+        service.train("Kevin", device="runpod", budget=2)
+
+
+def test_cloud_never_starts_without_approval(service, backend):
+    backend.devices = ("local", "runpod")
+    with pytest.raises(ApprovalRequired):
+        service.train("Kevin", device="runpod", budget=2)
+    assert backend.jobs == []
+
+
+def test_speech_routes_speaker_mood_and_text(service, backend, tmp_path):
+    service.train("Kevin")
+    latest = service.train("Kevin")
+    service.train("Steve")
+    output = service.speak("kevin", "Sarcastic", "I pooped my pants!", tmp_path / "funny.wav")
+    request = backend.requests[-1]
+    assert (request.speaker.name, request.mood, request.text) == ("Kevin", "sarcastic", "I pooped my pants!")
+    assert request.model_dir == latest.path
+    with wave.open(str(output)) as wav:
+        assert wav.getnframes() == 1600
+    service.speak("Kevin", "angry", "Again", version=1)
+    assert backend.requests[-1].model_dir != latest.path
+
+
+def test_generated_speech_defaults_to_data_root(service):
+    service.train("Kevin")
+    output = service.speak("Kevin", "angry", "Hello")
+    assert output.is_file() and output.is_relative_to(service.library.root / "generated")
+
+
+def test_speech_rejects_bad_requests(service, tmp_path):
+    with pytest.raises(NotFound, match="train"):
+        service.speak("Kevin", "angry", "Hello")
+    service.train("Kevin")
+    with pytest.raises(NotFound):
+        service.speak("Nobody", "angry", "Hello")
+    with pytest.raises(InvalidInput, match="scared"):
+        service.speak("Kevin", "scared", "Hello")
+    with pytest.raises(InvalidInput):
+        service.speak("Kevin", "angry", "  ")
+    with pytest.raises(InvalidInput):
+        service.speak("Kevin", "angry", "Hello", tmp_path / "funny.txt")
+
+
+def test_speech_never_silently_overwrites_or_accepts_invalid_audio(service, backend, tmp_path):
+    service.train("Kevin")
+    output = tmp_path / "funny.wav"
+    output.write_bytes(b"precious")
+    with pytest.raises(InvalidInput, match="exists"):
+        service.speak("Kevin", "angry", "Hello", output)
+    backend.fail = True
+    with pytest.raises(BackendError):
+        service.speak("Kevin", "angry", "Hello", output, overwrite=True)
+    assert output.read_bytes() == b"precious"
+    backend.fail = False
+    service.speak("Kevin", "angry", "Hello", output, overwrite=True)
+    with wave.open(str(output)) as wav:
+        assert wav.getnframes() > 0
+
+
+def test_deleting_a_speaker_removes_all_their_artifacts_only(service):
+    service.train("Kevin")
+    service.speak("Kevin", "angry", "Hello")
+    kept = service.train("Steve")
+    root = service.library.root
+    service.library.delete_speaker("Kevin")
+    assert service.library.list_models() == [kept]
+    assert [p for p in (root / "models").iterdir()] == [kept.path]
+    assert len(list((root / "datasets").iterdir())) == 1
+    assert list((root / "recordings").rglob("*.wav")) == [
+        service.library.audio_path(service.library.list_recordings("Steve")[0])
+    ]
+    assert not list((root / "generated").rglob("*.wav"))
+
+
+@pytest.mark.skipif(not default_backends(), reason="no real TTS backend until ticket #3")
+def test_real_backend_trains_and_speaks(library, make_wav):
+    """Runs automatically once a genuine backend is registered; never uses a double."""
+    for i in range(3):
+        library.add_recording("Kevin", "normal", make_wav(f"{i}.wav", 200 + 100 * i, 2), f"Sentence {i}")
+    service = VoiceService(library)
+    service.train("Kevin")
+    with wave.open(str(service.speak("Kevin", "normal", "A brand new phrase"))) as wav:
+        assert wav.getnframes() > 0
