@@ -4,6 +4,7 @@ import json
 import re
 import shutil
 import threading
+import time
 import webbrowser
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
@@ -76,7 +77,8 @@ class TrainingRunner:
 
     def _progress(self, message: str) -> None:
         with self._lock:
-            self._state["messages"].append(message)
+            if self._state["messages"][-1:] != [message]:  # Engines repeat the last one while they work.
+                self._state["messages"].append(message)
         if self._cancel.is_set():
             raise TrainingCancelled("Training was stopped. Nothing was saved.")
 
@@ -107,6 +109,7 @@ class TrainRequest(SpeakerRequest):
     budget: float | None = None
     approved: bool = False
     recording_ids: list[str] | None = None
+    engine: str | None = None
 
 
 class CloudStartRequest(BaseModel):
@@ -156,6 +159,19 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
     async def voice_error(request: Request, error: VoiceError):
         return JSONResponse({"error": str(error)}, _STATUS.get(type(error), 500))
 
+    def engines() -> list[dict]:
+        """Each speech engine once: SpeechT5 has one backend for this computer and one for RunPod."""
+        found = {}
+        for backend in service.backends:
+            entry = found.setdefault(backend.name, {
+                "name": backend.name, "title": backend.title or backend.name, "description": backend.description,
+                "experimental": backend.experimental, "devices": [], "problem": None,
+            })
+            entry["devices"] += [device for device in backend.devices if device not in entry["devices"]]
+            if "local" in backend.devices:
+                entry["problem"] = service.device_problem("local", backend.name)
+        return list(found.values())
+
     @app.get("/api/state")
     def state():
         speakers = [
@@ -171,7 +187,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
                     for r in library.list_recordings(s.speaker.name)
                 ],
                 "models": [
-                    {"version": m.version, "moods": m.moods, "device": m.device, "created_at": m.created_at}
+                    {"version": m.version, "engine": m.backend, "moods": m.moods, "device": m.device, "created_at": m.created_at}
                     for m in library.list_models(s.speaker.name)
                 ],
             }
@@ -185,6 +201,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
             "speakers": speakers,
             "moods": library.list_moods(),
             "job": runner.state(),
+            "engines": engines(),
             "default_budget": DEFAULT_BUDGET_USD,
             "max_budget": max_budget_usd(),
             "problems": problems,
@@ -306,8 +323,9 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
     def speak(body: SpeakRequest):
         if runner.running("local"):
             raise ConflictError("The computer is busy training. Try again when it finishes.")
+        started = time.monotonic()
         path = service.speak(body.speaker, body.mood, body.text, version=body.version)
-        return {"url": f"/api/speech/{path.parent.name}/{path.stem}"}
+        return {"url": f"/api/speech/{path.parent.name}/{path.stem}", "seconds": round(time.monotonic() - started, 1)}
 
     @app.get("/api/speech/{speaker_id}/{clip_id}")
     def speech(speaker_id: str, clip_id: str):

@@ -44,6 +44,7 @@ audio { width: 100%; }
 .choice:has(:checked) { border-color: var(--brand); }
 .choice small { display: block; }
 .problem { color: var(--bad); }
+.problem:empty { display: none; }
 #notice { position: sticky; top: .5rem; z-index: 1; padding: .7rem 1rem; border-radius: .75rem; background: var(--brand); color: var(--on); margin: 0 0 1rem; }
 #notice.bad { background: var(--bad); color: var(--card); }
 #range-row, #pick-row { margin-top: .7rem; }
@@ -57,6 +58,11 @@ audio { width: 100%; }
 article header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
 article h2 { overflow-wrap: anywhere; }
 .counts { color: var(--soft); margin: .2rem 0 .6rem; }
+#comparison { background: var(--card); border: 1px solid var(--line); border-radius: 1rem; padding: 1.1rem; margin-bottom: 1rem; }
+#comparison-list { list-style: none; padding: 0; margin: 0; }
+#comparison-list li { display: flex; flex-wrap: wrap; gap: .3rem 1rem; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: .6rem 0; }
+#comparison-list audio { width: 100%; }
+#compare { margin-top: .6rem; width: 100%; }
 .clips { list-style: none; padding: 0; margin: 0; }
 .clips li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: .5rem; align-items: center; border-top: 1px solid var(--line); padding: .5rem 0; }
 .clips p { margin: 0; overflow-wrap: anywhere; }

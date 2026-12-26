@@ -56,6 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     train = command("train", "train a new model version on a speaker's recordings")
     train.add_argument("--device", choices=DEVICES, default="local")
+    train.add_argument("--engine", help="speech engine, such as speecht5, qwen3-clone or f5-tuned (default: speecht5)")
     train.add_argument("--budget", type=float, help="maximum US dollars for a runpod run")
 
     train.add_argument(
@@ -143,7 +144,8 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
             approved=args.approve_cloud,
             steps=args.steps,
             recording_ids=chosen,
-            progress=lambda message: print(message, file=sys.stderr),
+            engine=args.engine,
+            progress=_show_progress(),
         )
         print(f"Trained {model.speaker} v{model.version}: {', '.join(model.moods)}.")
     elif args.command == "web":
@@ -173,6 +175,17 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
             raise InvalidInput(f"This permanently deletes everything for {speaker.name}. Add --yes to confirm.")
         library.delete_speaker(args.speaker)
         print(f"Deleted {speaker.name}.")
+
+
+def _show_progress():
+    shown = [None]
+
+    def show(message: str) -> None:
+        if message != shown[0]:  # Engines repeat the last message while they work.
+            print(message, file=sys.stderr)
+        shown[0] = message
+
+    return show
 
 
 def _list(args: argparse.Namespace, library: VoiceLibrary) -> None:

@@ -1,0 +1,4 @@
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.8.0+cu126
+torchaudio==2.8.0+cu126
+f5-tts==1.2.1

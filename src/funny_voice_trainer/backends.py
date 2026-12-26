@@ -44,6 +44,10 @@ class SynthesisRequest:
 class VoiceBackend(ABC):
     name: str
     """Stable identifier saved with each model."""
+    title: str = ""
+    """Name shown to people. Defaults to ``name``."""
+    description: str = ""
+    experimental: bool = False
     devices: Sequence[str] = ("local",)
 
     def check_ready(self) -> None:
@@ -57,7 +61,8 @@ class VoiceBackend(ABC):
     def train(self, job: TrainingJob) -> TrainingResult: ...
 
     @abstractmethod
-    def synthesize(self, request: SynthesisRequest) -> None: ...
+    def synthesize(self, request: SynthesisRequest) -> dict | None:
+        """Write the speech. May return measurements, such as seconds taken."""
 
 
 def default_backends() -> list[VoiceBackend]:
@@ -65,5 +70,8 @@ def default_backends() -> list[VoiceBackend]:
     from .cloud import CloudBackend
     from .cloud_control import CloudControl
     from .engines import SpeechT5Backend, speech_installed
+    from .external import external_backends
 
-    return [SpeechT5Backend(), CloudBackend(control=CloudControl.find())] if speech_installed() else []
+    if not speech_installed():
+        return []
+    return [SpeechT5Backend(), CloudBackend(control=CloudControl.find()), *external_backends()]

@@ -15,8 +15,8 @@ An NVIDIA graphics card with about 8 GB of memory is recommended. If training sa
 ## Use
 
 - **Record:** type any name, choose a mood, read a line and save it. You can also choose an audio file, or a whole folder.
-- **Train:** choose the speaker and where to train. Each run makes a new version and keeps the old ones.
-- **Speak:** choose a voice and mood, type anything and press **Make it talk**.
+- **Train:** choose the speaker, the voice engine and where to train. Each run makes a new version and keeps the old ones.
+- **Speak:** choose a voice and mood, type anything and press **Make it talk**. **Compare all engines saying this** plays the same line from the newest voice of each engine.
 
 A voice only has the moods it was trained on. Aim for at least three minutes of clear speech per person, in clips of 2 to 15 seconds, with several clips per mood. The model is English only.
 
@@ -35,6 +35,21 @@ Only `file`, `transcript`, `delivery` and `speaker` must be filled in; the other
 ## Train on part of a library
 
 Add as many recordings as you like, then choose **A range** or **Pick them** under **Which recordings?** on the Train page. On the command line, use `--range 1-200`. Clips are numbered in the order they were added, which for a folder is the order of the CSV rows; deleting a clip renumbers the ones after it. The page shows which moods your choice includes: a voice can only learn moods it was trained on.
+
+## Voice engines
+
+SpeechT5 is installed with the app. Four newer engines are experimental, and run only on an NVIDIA card in this computer. To add them, install [uv](https://docs.astral.sh/uv/) and Git, then run:
+
+```
+engines\setup.bat
+```
+
+Name one or more to install only those: `engines\setup.bat qwen3 f5 chatterbox fish`. Each has its own folder and does not affect SpeechT5 or your recordings. Restart the website, then choose under **Which voice engine?** on the Train page, or use `--engine qwen3-clone` on the command line.
+
+- **Instant copy** is ready in seconds. It imitates a few seconds of each mood, so good clean clips matter more than many clips.
+- **Fine-tuned** also trains on every chosen clip, and needs at least a minute of speech.
+
+Measurements, licences and known problems are in [docs/voice-engines.md](docs/voice-engines.md).
 
 ## Train on RunPod
 
@@ -62,7 +77,7 @@ Only record people who agree, with a parent's permission for children. The app r
 
 Recordings, words, voices and generated speech are stored in `data`, which Git ignores. **Deleting this folder deletes `data` too, so back it up first.** Avoid `git clean -x`, which also deletes it. To store it elsewhere, set `FUNNY_VOICE_DATA_ROOT` in `.env`.
 
-Deleting a recording does not change voices already trained on it. Deleting a speaker removes their recordings, voices and speech. The website only accepts connections from this computer.
+Deleting a recording does not change voices already trained on it. Deleting a speaker removes their recordings, voices and speech. The experimental engines also keep a log of their last run in `engines/<name>/.venv/worker.log`, which can include words you asked them to say; it is replaced on the next start. The website only accepts connections from this computer.
 
 ## Command line
 
@@ -93,7 +108,7 @@ wav_path = service.speak("Kevin", "angry", "Anything at all")
 
 Expected failures are subclasses of `VoiceError` with messages suitable for users.
 
-Voices are made by fine-tuning [SpeechT5](https://huggingface.co/microsoft/speecht5_tts). Its voice vector is trained as one part per speaker plus one part per mood, together with the network's weights. RunPod runs the same training code, with 3000 steps by default instead of 1000.
+By default, voices are made by fine-tuning [SpeechT5](https://huggingface.co/microsoft/speecht5_tts). Its voice vector is trained as one part per speaker plus one part per mood, together with the network's weights. RunPod runs the same training code, with 3000 steps by default instead of 1000. The experimental engines need conflicting packages, so each runs as a separate process from its folder in `engines`, through `external.py`.
 
 ```
 python -m pip install -e ".[speech,web,dev]"

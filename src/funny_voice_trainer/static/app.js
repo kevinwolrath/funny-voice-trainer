@@ -165,6 +165,8 @@ function remove(s) {
   });
 }
 
+const engineTitle = (name) => state.engines.find((e) => e.name === name)?.title ?? name;
+
 function drawSpeak() {
   const voices = state.speakers.filter((s) => s.models.length);
   $("no-voices").hidden = voices.length > 0;
@@ -174,13 +176,24 @@ function drawSpeak() {
   if (!voice) return;
   const versions = [...voice.models].reverse();
   options($("speak-version"), versions.map((m, i) =>
-    [m.version, `${m.version}${i ? "" : " (newest)"}, ${new Date(m.created_at).toLocaleString()}`]));
+    [m.version, `${m.version}${i ? "" : " (newest)"}: ${engineTitle(m.engine)}, ${new Date(m.created_at).toLocaleString()}`]));
   const model = versions.find((m) => String(m.version) === $("speak-version").value) ?? versions[0];
   moodChips($("speak-moods"), "speak-mood", model.moods);
 }
 
 const picked = new Set(); // IDs of ticked recordings.
 let pickerShows = "";
+
+function drawEngines() {
+  const select = $("engine");
+  const names = state.engines.map((e) => e.name).join();
+  if (select.dataset.names === names) return;
+  select.dataset.names = names;
+  const group = (label, engines) => el("optgroup", { label }, ...engines.map((e) => el("option", { value: e.name, textContent: e.title })));
+  select.replaceChildren(
+    group("Original", state.engines.filter((e) => !e.experimental)),
+    ...(state.engines.some((e) => e.experimental) ? [group("Experimental", state.engines.filter((e) => e.experimental))] : []));
+}
 
 const trainSpeaker = () => state.speakers.find((x) => x.name === $("train-speaker").value);
 
@@ -233,6 +246,13 @@ function drawTrain() {
     else if (duration < 180) summary += " It can train now, but three minutes or more, with several clips per mood, will sound much better.";
   }
   $("train-summary").textContent = summary;
+  drawEngines();
+  const engine = state.engines.find((e) => e.name === $("engine").value);
+  $("engine-about").textContent = engine?.description ?? "";
+  $("engine-problem").textContent = (engine?.experimental && engine.problem) || "";
+  const cloud = !engine || engine.devices.includes("runpod");
+  $("where").hidden = !cloud;
+  if (!cloud) document.querySelector("[name=device][value=local]").checked = true;
   for (const device of ["local", "runpod"]) {
     $(`problem-${device}`).textContent = state.problems[device] ?? "";
   }
@@ -246,7 +266,7 @@ function drawTrain() {
   if (!$("budget").value) $("budget").value = Math.min(state.default_budget, state.max_budget ?? Infinity);
   const job = state.job;
   const running = job.status === "running";
-  $("start-training").disabled = running || !used.length || Boolean(state.problems[device]);
+  $("start-training").disabled = running || !used.length || Boolean(state.problems[device] || $("engine-problem").textContent);
   $("job").hidden = job.status === "idle";
   $("job-title").textContent = {
     running: `Training ${job.speaker}...`,
@@ -448,6 +468,7 @@ $("import-form").onsubmit = (event) => {
 $("train-speaker").onchange = drawTrain;
 for (const id of ["range-from", "range-to", "pick-mood"]) $(id).oninput = drawTrain;
 $("which").onchange = drawTrain;
+$("engine").onchange = drawTrain;
 
 let lastTicked = null;
 $("picker").onclick = ({ target, shiftKey }) => {
@@ -505,7 +526,7 @@ $("train-form").onsubmit = (event) => {
   event.preventDefault();
   attempt($("start-training"), async () => {
     const device = document.querySelector("[name=device]:checked").value;
-    const request = { speaker: $("train-speaker").value, device };
+    const request = { speaker: $("train-speaker").value, device, engine: $("engine").value || null };
     const s = trainSpeaker();
     const used = chosenRecordings(s);
     if (used.length < s.count) request.recording_ids = used.map((r) => r.id);
@@ -541,6 +562,43 @@ $("speak-form").onsubmit = (event) => {
       $("spoken").play().catch(() => {}); // Autoplay may be blocked; the controls still work.
     } finally {
       $("talk").textContent = "Make it talk";
+    }
+  });
+};
+
+/** The same line from the newest voice of every engine, one after another: the graphics card holds one at a time. */
+$("compare").onclick = () => {
+  if (!$("speak-form").reportValidity()) return;
+  attempt($("compare"), async () => {
+    const speaker = $("speak-speaker").value;
+    const mood = document.querySelector("[name=speak-mood]:checked").value;
+    const text = $("speech").value;
+    const newest = new Map(state.speakers.find((s) => s.name === speaker).models.map((m) => [m.engine, m]));
+    const rows = [...newest.values()].map((model) => {
+      const status = el("span", { textContent: "Waiting..." });
+      return { model, status, row: el("li", {}, el("b", { textContent: `${engineTitle(model.engine)} (version ${model.version})` }), status) };
+    });
+    $("comparison-title").textContent = `${speaker}, ${mood}`;
+    $("comparison-list").replaceChildren(...rows.map(({ row }) => row));
+    $("comparison").hidden = false;
+    $("talk").disabled = true;
+    try {
+      for (const { model, status, row } of rows) {
+        if (!model.moods.includes(mood)) {
+          status.textContent = "This voice doesn't have this mood.";
+          continue;
+        }
+        status.textContent = "Talking...";
+        try {
+          const { url, seconds: took } = await api("/api/speak", { json: { speaker, mood, text, version: model.version } });
+          status.textContent = `Took ${took} seconds`;
+          row.append(el("audio", { controls: true, src: url }));
+        } catch (error) {
+          status.textContent = error.message;
+        }
+      }
+    } finally {
+      $("talk").disabled = false;
     }
   });
 };

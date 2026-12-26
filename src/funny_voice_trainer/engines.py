@@ -1,11 +1,11 @@
 """Backends registered by default. PyTorch is only imported when one is used."""
 
 import json
-import threading
 from importlib.util import find_spec
 from pathlib import Path
 
 from .backends import SynthesisRequest, TrainingJob, TrainingResult, VoiceBackend
+from .external import graphics_card
 
 LOCAL_STEPS = 1000
 
@@ -21,16 +21,28 @@ def read_result(folder: Path) -> TrainingResult:
 
 class SpeechT5Backend(VoiceBackend):
     name = "speecht5"
+    title = "SpeechT5"
+    description = "The original engine. Trains on every chosen clip. Licence: MIT."
     devices = ("local",)
 
     def __init__(self):
-        self._lock = threading.Lock()
         self._loaded = None
+
+    def _release(self) -> None:
+        self._loaded = None
+        import gc
+
+        import torch
+
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     def train(self, job: TrainingJob) -> TrainingResult:
         from . import speecht5
 
-        with self._lock:
+        with graphics_card.lock:
+            graphics_card.claim(self, self._release)
             self._loaded = None  # Free GPU memory held by a loaded voice.
             speecht5.train(
                 job.dataset.path,
@@ -43,7 +55,8 @@ class SpeechT5Backend(VoiceBackend):
     def synthesize(self, request: SynthesisRequest) -> None:
         from . import speecht5
 
-        with self._lock:
+        with graphics_card.lock:
+            graphics_card.claim(self, self._release)
             if not self._loaded or self._loaded[0] != request.model_dir:
                 self._loaded = None
                 self._loaded = (request.model_dir, speecht5.Voice(request.model_dir))

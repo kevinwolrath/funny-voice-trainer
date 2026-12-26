@@ -65,6 +65,10 @@ clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pr
     <label for="train-speaker">Whose voice?</label>
     <select id="train-speaker"></select>
     <p id="train-summary" class="hint"></p>
+    <label for="engine">Which voice engine?</label>
+    <select id="engine"></select>
+    <p id="engine-about" class="hint"></p>
+    <p id="engine-problem" class="problem"></p>
     <fieldset>
       <legend>Which recordings?</legend>
       <div class="chips" id="which">
@@ -86,7 +90,7 @@ clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pr
         <div id="picker"></div>
       </div>
     </fieldset>
-    <fieldset>
+    <fieldset id="where">
       <legend>Where should it train?</legend>
       <label class="choice"><input type="radio" name="device" value="local" checked>
         <span><b>This computer</b><small>Free and private. Works best with an NVIDIA graphics card.</small><small class="problem" id="problem-local"></small></span></label>
@@ -122,10 +126,15 @@ clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pr
     <label for="speech">What should it say?</label>
     <textarea id="speech" rows="3" required placeholder="Clean your bedroom!"></textarea>
     <button type="submit" class="main" id="talk">Make it talk</button>
+    <button type="button" class="quiet" id="compare">Compare all engines saying this</button>
   </form>
   <div id="result" hidden>
     <audio id="spoken" controls></audio>
     <a id="download" class="button quiet" download>Download WAV</a>
+  </div>
+  <div id="comparison" hidden>
+    <h2 id="comparison-title"></h2>
+    <ul id="comparison-list"></ul>
   </div>
   <p class="hint">These clips imitate a real person. Use them for fun, never to trick anyone.</p>
 </section>

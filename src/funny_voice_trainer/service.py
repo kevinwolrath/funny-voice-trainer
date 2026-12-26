@@ -31,15 +31,18 @@ class VoiceService:
         approved: bool = False,
         steps: int | None = None,
         recording_ids: Sequence[str] | None = None,
+        engine: str | None = None,
         progress: Callable[[str], None] = lambda message: None,
     ) -> Model:
         """Train on a speaker's recordings, or only those in ``recording_ids``, and save a new model version.
 
+        ``engine`` is a backend's name; the default is the first one for the device.
         ``approved`` must only be true when a person has agreed to this particular
         cloud run: it uploads the speaker's recordings and spends up to ``budget``.
         """
         profile, backend, budget = self.check_training(
-            speaker, device=device, budget=budget, approved=approved, steps=steps, recording_ids=recording_ids
+            speaker, device=device, budget=budget, approved=approved, steps=steps, recording_ids=recording_ids,
+            engine=engine,
         )
         dataset = self.library.export_dataset([speaker], recording_ids)
         try:
@@ -76,6 +79,7 @@ class VoiceService:
         approved: bool = False,
         steps: int | None = None,
         recording_ids: Sequence[str] | None = None,
+        engine: str | None = None,
     ) -> tuple[Speaker, VoiceBackend, float | None]:
         """Raise if training could not start. Has no side effects."""
         profile = self.library.get_speaker(speaker)
@@ -88,12 +92,12 @@ class VoiceService:
                 f" to US${budget:.2f}. Nothing was uploaded or spent. Approve this run explicitly to continue."
             )
         self.library.training_recordings([speaker], recording_ids)
-        return profile, self._backend_for(device), budget
+        return profile, self._backend_for(device, engine), budget
 
-    def device_problem(self, device: str) -> str | None:
+    def device_problem(self, device: str, engine: str | None = None) -> str | None:
         """Why training on this device is unavailable, or None if it is ready."""
         try:
-            self._backend_for(device)
+            self._backend_for(device, engine)
         except BackendUnavailable as error:
             return str(error)
         return None
@@ -113,8 +117,13 @@ class VoiceService:
             **backend.quote(budget, size),
         }
 
-    def _backend_for(self, device: str) -> VoiceBackend:
-        backend = next((b for b in self.backends if device in b.devices), None)
+    def _backend_for(self, device: str, engine: str | None = None) -> VoiceBackend:
+        """The chosen engine, or the first one that supports the device."""
+        if engine is not None and all(b.name != engine for b in self.backends):
+            raise InvalidInput(f'Unknown engine "{engine}". Choose from: {", ".join(dict.fromkeys(b.name for b in self.backends))}.')
+        backend = next((b for b in self.backends if device in b.devices and engine in (None, b.name)), None)
+        if not backend and engine is not None:
+            raise BackendUnavailable("This engine only trains on this computer.")
         if not backend:
             raise BackendUnavailable(
                 f'No speech engine for "{device}" is installed. Install it with: pip install -e ".[speech]"'
