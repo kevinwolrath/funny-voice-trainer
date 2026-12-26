@@ -103,12 +103,14 @@ class VoiceService:
             return str(error)
         return None
 
-    def cloud_plan(self, speaker: str, budget: float | None = None, recording_ids: Sequence[str] | None = None) -> dict:
+    def cloud_plan(
+        self, speaker: str, budget: float | None = None, recording_ids: Sequence[str] | None = None, engine: str | None = None
+    ) -> dict:
         """What an approved cloud run would upload and spend, for the user to review."""
         profile = self.library.get_speaker(speaker)
         budget = self._check_device("runpod", budget)
         recordings = self.library.training_recordings([speaker], recording_ids)
-        backend = self._backend_for("runpod")
+        backend = self._backend_for("runpod", engine)
         size = sum(self.library.audio_path(recording).stat().st_size for recording in recordings)
         return {
             "speaker": profile.name,
@@ -141,6 +143,7 @@ class VoiceService:
         *,
         version: int | None = None,
         overwrite: bool = False,
+        progress: Callable[[str], None] = lambda message: None,
     ) -> Path:
         """Generate a WAV with the speaker's latest, or a chosen, model version.
 
@@ -180,8 +183,12 @@ class VoiceService:
             generated = work / "speech.wav"
             try:
                 pieces = [work / f"part-{i}.wav" for i in range(len(parts))]
-                for part, piece in zip(parts, pieces):
-                    backend.synthesize(SynthesisRequest(profile, part.mood, part.text, model.path, piece, part.speed))
+                for number, (part, piece) in enumerate(zip(parts, pieces), 1):
+                    where = f"Part {number} of {len(parts)}: " if len(parts) > 1 else ""
+                    backend.synthesize(SynthesisRequest(
+                        profile, part.mood, part.text, model.path, piece, part.speed,
+                        lambda message, where=where: progress(where + message),
+                    ))
                     inspect_wav(piece)
                 join_wavs(pieces, [part.silence for part in parts], generated)
             except (wave.Error, EOFError, FileNotFoundError, InvalidInput) as error:

@@ -13,7 +13,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -48,14 +49,21 @@ class GraphicsCard:
     """Lets one engine at a time keep a model loaded: 8 GB does not hold two."""
 
     def __init__(self):
-        self.lock = threading.RLock()
+        self._lock = threading.Lock()
         self._owner, self._release = None, lambda: None
 
-    def claim(self, owner: object, release: Callable[[], None]) -> None:
-        """Call while holding ``lock``."""
-        if self._owner is not owner:
-            self._release()
-            self._owner, self._release = owner, release
+    @contextmanager
+    def use(self, owner: object, release: Callable[[], None], progress: Callable[[str], None]) -> Iterator[None]:
+        """Wait for the card, then unload the previous owner's model with its ``release``."""
+        while not self._lock.acquire(timeout=1):
+            progress("Waiting for another voice to finish with the graphics card...")  # Raises if the user cancelled.
+        try:
+            if self._owner is not owner:
+                self._release()
+                self._owner, self._release = owner, release
+            yield
+        finally:
+            self._lock.release()
 
 
 graphics_card = GraphicsCard()
@@ -75,14 +83,15 @@ class Worker:
         return windows if windows.is_file() else self.folder / ".venv" / "bin" / "python"
 
     def request(self, message: dict, progress: Callable[[str], None] = lambda message: None) -> dict:
-        with graphics_card.lock:
-            graphics_card.claim(self, self.stop)
+        with graphics_card.use(self, self.stop, progress):
             try:
+                last = "Working..."
                 if not self._process or self._process.poll() is not None:
+                    last = "Starting the engine..."
+                    progress(last)
                     self._start()
                 self._process.stdin.write(json.dumps(message) + "\n")
                 self._process.stdin.flush()
-                last = "Working..."
                 while True:
                     try:
                         reply = self._replies.get(timeout=5)
@@ -136,7 +145,7 @@ class ExternalBackend(VoiceBackend):
     experimental = True
 
     def __init__(self, engine: Engine, worker: Worker, tuned: bool):
-        self.engine, self._worker, self._tuned = engine, worker, tuned
+        self.engine, self.worker, self._tuned = engine, worker, tuned
         self.supports_speed = engine.supports_speed
         self.name = f"{engine.folder}-{'tuned' if tuned else 'clone'}"
         self.title = f"{engine.title}, {'fine-tuned' if tuned else 'instant copy'}"
@@ -146,10 +155,11 @@ class ExternalBackend(VoiceBackend):
         ) + f" Licence: {engine.licence}."
 
     def check_ready(self) -> None:
-        if not self._worker.python.is_file():
+        if not self.worker.python.is_file():
             raise BackendUnavailable(f"{self.engine.title} is not installed. Run: engines\\setup.bat {self.engine.folder}")
 
-    def train(self, job: TrainingJob) -> TrainingResult:
+    def train(self, job: TrainingJob, tune: Callable[[TrainingJob, list[dict], Path], dict] | None = None) -> TrainingResult:
+        """``tune`` fine-tunes somewhere other than this computer."""
         clips = [json.loads(line) for line in (job.dataset.path / "metadata.jsonl").read_text(encoding="utf-8").splitlines()]
         for clip in clips:
             clip["audio"] = str(job.dataset.path / clip["audio"])
@@ -163,23 +173,26 @@ class ExternalBackend(VoiceBackend):
                 raise InvalidInput(f"Fine-tuning needs at least {_MIN_TUNING_SECONDS} seconds of recordings. Try an instant copy instead.")
             main = references.get("normal") or max(references.values(), key=lambda r: r["seconds"])
             started = time.monotonic()
-            with tempfile.TemporaryDirectory(dir=job.output_dir.parent, ignore_cleanup_errors=True) as work:
-                details |= self._worker.request({
-                    "action": "train", "clips": clips, "work": work, "model": str(job.output_dir), "steps": job.steps,
-                    "reference_audio": str(job.output_dir / "references" / main["audio"]),
-                }, job.progress)
+            details |= (tune or self._tune)(job, clips, job.output_dir / "references" / main["audio"])
             details["seconds"] = round(time.monotonic() - started)
         (job.output_dir / "references.json").write_text(json.dumps(references, ensure_ascii=False), encoding="utf-8")
         return TrainingResult(list(references), details)
 
+    def _tune(self, job: TrainingJob, clips: list[dict], reference: Path) -> dict:
+        with tempfile.TemporaryDirectory(dir=job.output_dir.parent, ignore_cleanup_errors=True) as work:
+            return self.worker.request({
+                "action": "train", "clips": clips, "work": work, "model": str(job.output_dir), "steps": job.steps,
+                "reference_audio": str(reference),
+            }, job.progress)
+
     def synthesize(self, request: SynthesisRequest) -> dict:
         reference = json.loads((request.model_dir / "references.json").read_text(encoding="utf-8"))[request.mood]
-        return self._worker.request({
+        return self.worker.request({
             "action": "speak", "text": request.text, "mood": request.mood, "model": str(request.model_dir),
             "output": str(request.output_path), "speed": request.speed, "reference_text": reference["text"],
             "seed": random.randrange(2**31),  # So that asking again gives another take.
             "reference_audio": str(request.model_dir / "references" / reference["audio"]),
-        })
+        }, request.progress)
 
 
 def external_backends() -> list[ExternalBackend]:

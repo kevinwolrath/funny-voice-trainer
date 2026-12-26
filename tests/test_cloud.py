@@ -30,6 +30,7 @@ from funny_voice_trainer import (  # noqa: E402
 )
 from funny_voice_trainer import cloud, config  # noqa: E402
 from funny_voice_trainer.engines import SpeechT5Backend  # noqa: E402
+from funny_voice_trainer.external import Engine, ExternalBackend, Worker  # noqa: E402
 
 SECRETS = ("Secret Name", "Private line")
 
@@ -116,6 +117,68 @@ def test_cloud_training_returns_a_voice_that_speaks_locally(service, start_contr
     record = app.jobs.spec(job.job_id).canonical_json() + json.dumps(app.jobs.events(job.job_id)) + " ".join(messages)
     assert "Step 20 of 20" in record
     assert not any(secret in record for secret in SECRETS)
+
+
+ENGINE = '''
+import json, pathlib, sys
+r = json.loads(sys.stdin.readline())
+print("Private line printed by a library")
+print("Private line logged by a library", file=sys.stderr)
+say = lambda **m: print("@@" + json.dumps(m), flush=True)
+if r["steps"] == 13: say(error="it broke"); sys.exit()
+assert all(pathlib.Path(c["audio"]).is_file() and c["text"] for c in r["clips"]) and pathlib.Path(r["work"]).is_dir()
+say(progress="Step 5 of 5")
+(pathlib.Path(r["model"]) / "weights").mkdir()
+(pathlib.Path(r["model"]) / "weights" / "model.safetensors").write_bytes(b"trained")
+say(done={"steps": r["steps"], "clip_count": len(r["clips"])})
+'''
+
+
+@pytest.fixture
+def f5(tmp_path, library, make_wav):
+    folder = tmp_path / "engines" / "f5"
+    (folder / ".venv").mkdir(parents=True)
+    (folder / "worker.py").write_text(ENGINE, encoding="utf-8")
+    (folder / "requirements.txt").write_text("", encoding="utf-8")
+
+    class FakeWorker(Worker):
+        python = Path(sys.executable)
+
+    for i in range(6):
+        library.add_recording("Secret Name", "normal" if i % 2 else "angry", make_wav(f"{i}.wav", 200 + i, 11), f"Private line {i}")
+    local = ExternalBackend(Engine("f5", "F5-TTS", "none", supports_speed=True), FakeWorker("f5", tmp_path / "engines"), True)
+    return VoiceService(library, [SpeechT5Backend(), cloud.CloudBackend(0.05), local, cloud.CloudF5Backend(local, poll_seconds=0.05)])
+
+
+def test_f5_can_be_tuned_in_the_cloud(f5, start_controller):
+    """Owner request 2026-12-27: the choice to fine-tune F5-TTS on RunPod."""
+    app = start_controller()
+    plan = f5.cloud_plan("Secret Name", 1, engine="f5-tuned")
+    assert 0 < plan["max_cost"] <= 1
+    model = cloud_train(f5, engine="f5-tuned", budget=1, steps=5)
+    assert (model.device, model.backend, model.moods) == ("runpod", "f5-tuned", ("angry", "normal"))
+    assert (model.path / "weights" / "model.safetensors").read_bytes() == b"trained"
+    assert (model.path / "references.json").is_file() and not (model.path / "done.json").exists()
+    assert model.details["clip_count"] == 6 and model.details["gpu"] == "NVIDIA RTX A4000"
+    (job,) = app.jobs.list()
+    spec = app.jobs.spec(job.job_id)
+    assert spec.image == cloud.CloudF5Backend.image and alive(app) == []
+    record = spec.canonical_json() + json.dumps(app.jobs.events(job.job_id))
+    assert "Step 5 of 5" in record and not any(secret in record for secret in SECRETS)
+
+
+def test_a_failed_f5_run_says_why_and_saves_nothing(f5, start_controller):
+    app = start_controller()
+    with pytest.raises(BackendError, match="it broke"):
+        cloud_train(f5, engine="f5-tuned", budget=1, steps=13)
+    assert f5.library.list_models() == [] and alive(app) == []
+
+
+def test_f5_is_only_offered_for_runpod_when_installed_here(f5, tmp_path, monkeypatch):
+    monkeypatch.setenv("CGC_TOKEN", "x")
+    assert f5.device_problem("runpod", "f5-tuned") is None
+    missing = ExternalBackend(Engine("gone", "Gone", "none"), Worker("gone", tmp_path), True)
+    assert "setup.bat" in VoiceService(f5.library, [cloud.CloudF5Backend(missing)]).device_problem("runpod", missing.name)
 
 
 def test_job_reserves_no_more_than_the_budget_and_keeps_nothing_in_the_cloud(service, start_controller):

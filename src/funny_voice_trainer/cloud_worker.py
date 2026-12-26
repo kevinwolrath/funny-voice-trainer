@@ -27,6 +27,35 @@ def use_python_with_torch() -> None:
     raise SystemExit("PyTorch was not found in the container image.")
 
 
+def tune_engine(folder: Path, options: dict, output: Path, environment: dict) -> None:
+    """Run an experimental engine's worker, as external.py does on the user's computer."""
+    request = {**options["request"], "work": str(Path("work").resolve()), "model": str(output.resolve())}
+    Path("work").mkdir()
+    for clip in request["clips"]:
+        clip["audio"] = str((folder / clip["audio"]).resolve())
+    done = None
+    with open("engine.log", "w", encoding="utf-8") as log:  # May contain spoken words, so it is never printed.
+        process = subprocess.Popen(
+            [sys.executable, str(folder / "engines" / options["engine"] / "worker.py")], env=environment,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8", errors="replace",
+        )
+        process.stdin.write(json.dumps(request) + "\n")
+        process.stdin.close()  # The worker ends after this request.
+        for line in process.stdout:
+            if not line.startswith("@@"):
+                continue
+            reply = json.loads(line[2:])
+            if "progress" in reply:
+                print(reply["progress"], flush=True)
+            elif "error" in reply:
+                raise SystemExit(f"The engine reported: {reply['error']}")
+            elif "done" in reply:
+                done = reply["done"]
+    if process.wait() or done is None:
+        raise SystemExit("The engine stopped unexpectedly.")
+    (output / "done.json").write_text(json.dumps(done), encoding="utf-8")
+
+
 def main() -> None:
     use_python_with_torch()
     folder, output = Path("bundle"), Path("voice")
@@ -47,15 +76,19 @@ def main() -> None:
     ]
     if missing:
         print("Installing the speech tools...", flush=True)
-        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", *missing], env=environment, check=True)
+        versions = ["-c", str(folder / "constraints.txt")] if "engine" in options else []
+        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", *versions, *missing], env=environment, check=True)
     output.mkdir()
-    trained = subprocess.run(
-        [sys.executable, "-m", "funny_voice_trainer.speecht5", str(folder / "dataset"), str(output),
-         "--steps", str(options["steps"])],
-        env=environment,
-    )
-    if trained.returncode:
-        raise SystemExit(trained.returncode)
+    if "engine" in options:
+        tune_engine(folder, options, output, environment)
+    else:
+        trained = subprocess.run(
+            [sys.executable, "-m", "funny_voice_trainer.speecht5", str(folder / "dataset"), str(output),
+             "--steps", str(options["steps"])],
+            env=environment,
+        )
+        if trained.returncode:
+            raise SystemExit(trained.returncode)
     with zipfile.ZipFile(Path(os.environ["CGC_OUTPUTS"], "voice.zip"), "w") as result:
         for path in output.rglob("*"):
             if path.is_file():

@@ -49,10 +49,12 @@ class TrainingRunner:
         self._cancel = threading.Event()
         self._thread: threading.Thread | None = None
         self._state: dict = {"status": "idle", "messages": []}
+        self._started = self._ended = time.monotonic()
 
     def state(self) -> dict:
         with self._lock:
-            return {**self._state, "messages": self._state["messages"][-30:]}
+            seconds = round((self._ended or time.monotonic()) - self._started)
+            return {**self._state, "messages": self._state["messages"][-30:], "seconds": seconds}
 
     def running(self, device: str | None = None) -> bool:
         state = self.state()
@@ -63,6 +65,7 @@ class TrainingRunner:
             if self._state["status"] == "running":
                 raise ConflictError("Training is already running. Wait for it to finish or stop it first.")
             self._state = {"status": "running", "speaker": speaker, "device": device, "messages": []}
+            self._started, self._ended = time.monotonic(), None
             self._cancel.clear()
             self._thread = threading.Thread(target=self._run, args=(speaker, device, options))
             self._thread.start()
@@ -78,8 +81,11 @@ class TrainingRunner:
 
     def _progress(self, message: str) -> None:
         with self._lock:
-            if self._state["messages"][-1:] != [message]:  # Engines repeat the last one while they work.
-                self._state["messages"].append(message)
+            messages = self._state["messages"]
+            if messages and message.startswith("Step ") and messages[-1].startswith("Step "):
+                messages[-1] = message  # One line that counts up.
+            elif messages[-1:] != [message]:  # Engines repeat the last one while they work.
+                messages.append(message)
         if self._cancel.is_set():
             raise TrainingCancelled("Training was stopped. Nothing was saved.")
 
@@ -95,6 +101,7 @@ class TrainingRunner:
             outcome = {"status": "failed", "error": f"Unexpected problem: {error}"}
         with self._lock:
             self._state |= outcome
+            self._ended = time.monotonic()
 
 
 class SpeakerRequest(BaseModel):
@@ -132,6 +139,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
     service = VoiceService(library, backends)
     library = service.library
     runner = TrainingRunner(service)
+    speaking = {"message": ""}
     # The backend whose GPU controller this website can start and stop, if one is set up here.
     cloud = next((b for b in service.backends if getattr(b, "control", None)), None)
 
@@ -179,6 +187,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
 
     @app.get("/api/state")
     def state():
+        job = runner.state()  # Before the voices, so that "done" never arrives without the new voice.
         speakers = [
             {
                 "id": s.speaker.id,
@@ -205,7 +214,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
         return {
             "speakers": speakers,
             "moods": library.list_moods(),
-            "job": runner.state(),
+            "job": job,
             "engines": engines(),
             "sounds": list(SOUNDS),
             "default_budget": DEFAULT_BUDGET_USD,
@@ -316,7 +325,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
 
     @app.post("/api/cloud-plan")
     def cloud_plan(body: TrainRequest):
-        return service.cloud_plan(body.speaker, body.budget, body.recording_ids)
+        return service.cloud_plan(body.speaker, body.budget, body.recording_ids, body.engine)
 
     @app.post("/api/train", status_code=202)
     def train(body: TrainRequest):
@@ -335,8 +344,18 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
         if runner.running("local"):
             raise ConflictError("The computer is busy training. Try again when it finishes.")
         started = time.monotonic()
-        path = service.speak(body.speaker, body.mood, body.text, version=body.version)
+        try:
+            path = service.speak(
+                body.speaker, body.mood, body.text, version=body.version,
+                progress=lambda message: speaking.update(message=message),
+            )
+        finally:
+            speaking["message"] = ""
         return {"url": f"/api/speech/{path.parent.name}/{path.stem}", "seconds": round(time.monotonic() - started, 1)}
+
+    @app.get("/api/speak/progress")
+    def speak_progress():
+        return speaking
 
     @app.get("/api/speech/{speaker_id}/{clip_id}")
     def speech(speaker_id: str, clip_id: str):

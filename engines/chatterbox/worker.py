@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from worker_common import serve  # noqa: E402
+from worker_common import progress, serve  # noqa: E402
 
 model = None
 
@@ -13,7 +13,10 @@ def speak(request):
     global model
     from chatterbox.tts import ChatterboxTTS
 
-    model = model or ChatterboxTTS.from_pretrained(device="cuda")
+    if not model:
+        progress("Loading the voice...")
+        model = ChatterboxTTS.from_pretrained(device="cuda")
+        progress("Talking...")
     # The README's settings for general and for expressive speech.
     lively = request["mood"] != "normal"
     audio = model.generate(

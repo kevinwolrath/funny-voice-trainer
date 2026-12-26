@@ -151,6 +151,61 @@ def test_a_voice_in_use_is_kept_whole(client, library, make_wav, monkeypatch):
     assert library.list_models() == [model] and sorted(model.path.rglob("*")) == files
 
 
+def test_steps_count_up_on_one_line(client, backend, make_wav):
+    add(client, make_wav())
+    train = backend.train
+
+    def steps(job):
+        for message in ["Loading...", "Step 1 of 2", "Step 2 of 2", "Saving..."]:
+            job.progress(message)
+        return train(job)
+
+    backend.train = steps
+    client.post("/api/train", json={"speaker": "Uncle Bob"})
+    job = wait(client)
+    assert job["messages"] == ["Loading...", "Step 2 of 2", "Saving...", "halfway"] and job["seconds"] < 60
+
+
+def test_done_never_arrives_without_the_new_voice(client, backend, library, make_wav, monkeypatch):
+    """An instant copy can finish while the page's request is being answered."""
+    add(client, make_wav())
+    release, train, summary = threading.Event(), backend.train, library.summary
+    backend.train = lambda job: (release.wait(5), train(job))[1]
+    client.post("/api/train", json={"speaker": "Uncle Bob"})
+
+    def finish_after_listing():
+        listed = summary()
+        models = library.list_models()
+        release.set()
+        while not library.list_models():
+            time.sleep(0.01)
+        time.sleep(0.2)
+        monkeypatch.setattr(library, "list_models", lambda name: models)
+        return listed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(library, "summary", finish_after_listing)
+        state = client.get("/api/state").json()
+    assert state["speakers"][0]["models"] == [] and state["job"]["status"] == "running"
+
+
+def test_speaking_progress(client, backend, make_wav):
+    add(client, make_wav())
+    client.post("/api/train", json={"speaker": "Uncle Bob"})
+    wait(client)
+    synthesize, seen = backend.synthesize, []
+
+    def slow(request):
+        request.progress("Talking...")
+        seen.append(client.get("/api/speak/progress").json())
+        return synthesize(request)
+
+    backend.synthesize = slow
+    client.post("/api/speak", json={"speaker": "Uncle Bob", "mood": "angry", "text": "Hi"})
+    assert seen == [{"message": "Talking..."}]
+    assert client.get("/api/speak/progress").json() == {"message": ""}
+
+
 def test_failed_training_is_reported(client, backend, make_wav):
     add(client, make_wav())
     backend.fail = True

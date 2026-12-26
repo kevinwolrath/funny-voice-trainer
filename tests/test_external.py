@@ -15,7 +15,7 @@ pytest.importorskip("soxr")
 
 from funny_voice_trainer import BackendError, BackendUnavailable, InvalidInput, TrainingCancelled, VoiceService  # noqa: E402
 from funny_voice_trainer.audio import inspect_wav  # noqa: E402
-from funny_voice_trainer.external import Engine, ExternalBackend, Worker  # noqa: E402
+from funny_voice_trainer.external import Engine, ExternalBackend, Worker, graphics_card  # noqa: E402
 
 WORKER = '''
 import json, sys, time, wave
@@ -32,6 +32,7 @@ for line in sys.stdin:
     elif r["text"] == "Break": say(error="it broke")
     elif r["text"] == "Die": sys.exit(3)
     else:
+        say(progress="Talking...")
         with wave.open(r["output"], "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(24000); w.writeframes(bytes(4800))
         say(done={"seconds": 1})
@@ -105,7 +106,26 @@ def test_cancelling_stops_the_engine(service, backends, make_wav):
 
     with pytest.raises(TrainingCancelled):
         service.train("Kevin", engine="fake-tuned", steps=99, progress=cancel)
-    assert backends[1]._worker._process is None and service.library.list_models() == []
+    assert backends[1].worker._process is None and service.library.list_models() == []
+
+
+def test_speaking_says_what_is_happening(service):
+    service.train("Kevin", engine="fake-clone")
+    messages = []
+    service.speak("Kevin", "normal", "Hello <angry>Go away</angry>", progress=messages.append)
+    assert messages == ["Part 1 of 2: Starting the engine...", "Part 1 of 2: Talking...", "Part 2 of 2: Talking..."]
+
+
+def test_waiting_for_the_graphics_card_is_shown_and_can_be_stopped(service):
+    def cancel(message):
+        if "Waiting for another voice" in message:
+            raise TrainingCancelled("stopped")
+
+    service.train("Kevin", engine="fake-clone")
+    with graphics_card.use(object(), lambda: None, lambda message: None):
+        with pytest.raises(TrainingCancelled):
+            service.speak("Kevin", "normal", "Hello", progress=cancel)
+    assert service.speak("Kevin", "normal", "Hello").is_file()
 
 
 def test_engine_choice_is_checked(service, tmp_path):

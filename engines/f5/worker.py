@@ -20,8 +20,10 @@ def speak(request):
     weights = Path(request["model"]) / "weights" / "model.safetensors"
     weights = str(weights) if weights.is_file() else ""
     if loaded[1] is None or loaded[0] != weights:
+        progress("Loading the voice...")
         loaded = (None, None)
         loaded = (weights, F5TTS(ckpt_file=weights, use_ema=not weights))
+        progress("Talking...")
     audio, rate, _ = loaded[1].infer(
         request["reference_audio"], request["reference_text"], request["text"],
         show_info=lambda *_: None, seed=request.get("seed", 0), speed=request.get("speed", 1.0),
@@ -73,7 +75,9 @@ def train(request):
     state = torch.load(work / "set" / "model_last.pt", map_location="cpu", weights_only=True)["model_state_dict"]
     target = Path(request["model"]) / "weights"
     target.mkdir()
-    save_file({k: v.contiguous().clone() for k, v in state.items()}, target / "model.safetensors")
+    # Half precision, which is how F5-TTS loads it on a graphics card anyway: half the size, the same speech.
+    state = {k: (v.half() if v.is_floating_point() else v).contiguous().clone() for k, v in state.items()}
+    save_file(state, target / "model.safetensors")
     shutil.rmtree(work / "set")
     return {"epochs": epochs, "steps": epochs * per_epoch, "peak_gb": peak[0], "learning_rate": 1e-5}
 

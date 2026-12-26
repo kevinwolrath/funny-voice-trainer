@@ -24,10 +24,12 @@ def speak(request):
     weights = Path(request["model"]) / "weights"
     source = str(weights) if weights.is_dir() else BASE
     if loaded[0] != source:
+        progress("Loading the voice...")
         loaded = (None, None)
         torch.cuda.empty_cache()
         loaded = (source, Qwen3TTSModel.from_pretrained(
             source, device_map="cuda:0", dtype=torch.bfloat16, attn_implementation="sdpa"))
+        progress("Talking...")
     audio, rate = loaded[1].generate_voice_clone(
         text=request["text"], language="Auto", ref_audio=request["reference_audio"], ref_text=request["reference_text"])
     return audio[0], rate

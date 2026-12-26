@@ -47,6 +47,11 @@ async function api(path, options = {}) {
   return body;
 }
 
+/** 75 becomes "1 min 15 s". */
+function clock(seconds = 0) {
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
 /** Run an action with its button disabled, showing any error. */
 async function attempt(button, action) {
   if (button) button.disabled = true;
@@ -300,7 +305,7 @@ function drawTrain() {
   $("start-training").disabled = running || !used.length || Boolean(state.problems[device] || $("engine-problem").textContent);
   $("job").hidden = job.status === "idle";
   $("job-title").textContent = {
-    running: `Training ${job.speaker}...`,
+    running: `Training ${job.speaker}... ${clock(job.seconds)}`,
     done: `${job.speaker}'s voice is ready (version ${job.version}).`,
     failed: `Training ${job.speaker} didn't work.`,
     cancelled: "Training stopped.",
@@ -309,7 +314,8 @@ function drawTrain() {
   $("job-bar").hidden = !running;
   if (step) $("job-bar").value = (100 * step[1]) / step[2];
   else $("job-bar").removeAttribute("value");
-  const log = [...job.messages, ...(job.error ? [job.error] : [])].join("\n");
+  const ending = job.status === "done" ? `Finished in ${clock(job.seconds)}. Open Speak to try it.` : job.error;
+  const log = [...job.messages, ...(ending ? [ending] : [])].join("\n");
   if ($("job-log").textContent !== log) {
     $("job-log").textContent = log;
     $("job-log").scrollTop = $("job-log").scrollHeight;
@@ -578,14 +584,32 @@ $("cancel-training").onclick = () => attempt($("cancel-training"), () => api("/a
 $("speak-speaker").onchange = drawSpeak;
 $("speak-version").onchange = drawSpeak;
 
+/** Generate speech, passing what is happening and for how long to `show` every second. */
+async function say(body, show) {
+  const started = Date.now();
+  let message = "Getting ready...";
+  show(message);
+  const timer = setInterval(async () => {
+    show(`${message} ${clock(Math.round((Date.now() - started) / 1000))}`);
+    const now = await api("/api/speak/progress").catch(() => ({}));
+    message = now.message || message;
+  }, 1000);
+  try {
+    return await api("/api/speak", { json: body });
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 $("speak-form").onsubmit = (event) => {
   event.preventDefault();
   attempt($("talk"), async () => {
-    $("talk").textContent = "Thinking...";
+    $("compare").disabled = true;
     try {
       const speaker = $("speak-speaker").value;
       const mood = document.querySelector("[name=speak-mood]:checked").value;
-      const { url } = await api("/api/speak", { json: { speaker, mood, text: $("speech").value, version: Number($("speak-version").value) } });
+      const body = { speaker, mood, text: $("speech").value, version: Number($("speak-version").value) };
+      const { url } = await say(body, (message) => { $("talk").textContent = message; });
       $("spoken").src = url;
       $("download").href = url;
       $("download").download = `${speaker} ${mood}.wav`;
@@ -593,6 +617,7 @@ $("speak-form").onsubmit = (event) => {
       $("spoken").play().catch(() => {}); // Autoplay may be blocked; the controls still work.
     } finally {
       $("talk").textContent = "Make it talk";
+      $("compare").disabled = false;
     }
   });
 };
@@ -619,9 +644,8 @@ $("compare").onclick = () => {
           status.textContent = "This voice doesn't have this mood.";
           continue;
         }
-        status.textContent = "Talking...";
         try {
-          const { url, seconds: took } = await api("/api/speak", { json: { speaker, mood, text, version: model.version } });
+          const { url, seconds: took } = await say({ speaker, mood, text, version: model.version }, (message) => { status.textContent = message; });
           status.textContent = `Took ${took} seconds`;
           row.append(el("audio", { controls: true, src: url }));
         } catch (error) {

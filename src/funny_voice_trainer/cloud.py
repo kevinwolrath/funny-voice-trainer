@@ -10,6 +10,7 @@ import hashlib
 import http.client
 import json
 import shutil
+import subprocess
 import tempfile
 import time
 import urllib.error
@@ -27,6 +28,7 @@ from .cloud_control import MAX_JOB_USD, CloudControl
 from .config import setting
 from .engines import SpeechT5Backend, read_result
 from .errors import BackendError, BackendUnavailable, ConflictError
+from .external import ExternalBackend, Worker
 
 DEFAULT_SERVER = "http://127.0.0.1:8785"
 PROJECT, JOB_NAME = "funny-voice", "funny-voice-train"
@@ -56,17 +58,20 @@ class _Refused(BackendError):
         self.status = status
 
 
-def job_spec(gpu: str, max_total_usd: str, inputs: list[dict]) -> dict:
+def job_spec(
+    gpu: str, max_total_usd: str, inputs: list[dict],
+    image: str = IMAGE, minutes: int = MAX_RUNTIME_MINUTES, download_gb: str = _MODEL_DOWNLOAD_GB,
+) -> dict:
     """The complete request to the controller. Contains no names or dialogue."""
     return {
         "schema_version": 1,
         "name": JOB_NAME,
         "project": PROJECT,
-        "image": IMAGE,
+        "image": image,
         "command": ["python3", "../inputs/cloud_worker.py"],
         "resources": {"gpu_type": gpu, "gpu_count": 1, "container_disk_gb": 30, "temp_volume_gb": 0},
         "limits": {
-            "max_runtime_minutes": MAX_RUNTIME_MINUTES,
+            "max_runtime_minutes": minutes,
             "max_total_usd": max_total_usd,
             "max_hourly_rate_usd": MAX_HOURLY_RATE,
             "max_output_mb": _MAX_OUTPUT_MB,
@@ -74,7 +79,7 @@ def job_spec(gpu: str, max_total_usd: str, inputs: list[dict]) -> dict:
         "inputs": inputs,
         "outputs": [{"path": "voice.zip", "required": True}],
         "checkpoints": None,
-        "model_cache": {"download_gb": _MODEL_DOWNLOAD_GB, "persistent": False},
+        "model_cache": {"download_gb": download_gb, "persistent": False},
         "storage": {"persistent": False},
         "env": {},
     }
@@ -83,9 +88,13 @@ def job_spec(gpu: str, max_total_usd: str, inputs: list[dict]) -> dict:
 class CloudBackend(VoiceBackend):
     name = SpeechT5Backend.name  # Voices trained here are ordinary SpeechT5 voices, spoken locally.
     devices = ("runpod",)
+    image, minutes, download_gb = IMAGE, MAX_RUNTIME_MINUTES, _MODEL_DOWNLOAD_GB
 
     def __init__(self, poll_seconds: float = 3.0, control: CloudControl | None = None):
         self._poll, self.control = poll_seconds, control
+
+    def _spec(self, gpu: str, max_total_usd: str, inputs: list[dict]) -> dict:
+        return job_spec(gpu, max_total_usd, inputs, self.image, self.minutes, self.download_gb)
 
     def start_controller(self) -> None:
         """Start the GPU controller and run its safety check. Rents nothing."""
@@ -94,7 +103,7 @@ class CloudBackend(VoiceBackend):
         def safety_check():
             plan = self.quote(float(MAX_JOB_USD), 60_000_000)
             inputs = [{"path": "bundle.zip", "sha256": "0" * 64, "size_bytes": 60_000_000}]
-            self.control.preflight(job_spec(plan["gpu"], MAX_JOB_USD, inputs))
+            self.control.preflight(self._spec(plan["gpu"], MAX_JOB_USD, inputs))
 
         self.control.start(safety_check)
 
@@ -132,7 +141,7 @@ class CloudBackend(VoiceBackend):
         offers, problem = [], None
         for gpu in GPUS:
             try:
-                estimate = self._json("POST", "/v1/estimate", {"spec": job_spec(gpu, str(budget), inputs)})
+                estimate = self._json("POST", "/v1/estimate", {"spec": self._spec(gpu, str(budget), inputs)})
             except _Refused as error:
                 if error.status not in (422, 503):  # Over a limit, or no price for this one right now.
                     raise
@@ -150,18 +159,24 @@ class CloudBackend(VoiceBackend):
         }
 
     def train(self, job: TrainingJob) -> TrainingResult:
+        rented = self._run(job, lambda path: _write_bundle(path, job))
+        result = read_result(job.output_dir)
+        return TrainingResult(result.moods, {**result.details, **rented})
+
+    def _run(self, job: TrainingJob, write_bundle: Callable[[Path], None]) -> dict:
+        """Train on a rented computer and unpack the voice into the job's output folder."""
         if job.budget is None:
             raise BackendError("A cloud run needs a budget.")
         # Outside the output folder, which becomes the saved model.
         with tempfile.TemporaryDirectory(dir=job.output_dir.parent) as folder:
             bundle = Path(folder) / "bundle.zip"
-            _write_bundle(bundle, job)
+            write_bundle(bundle)
             files = [bundle, Path(__file__).with_name("cloud_worker.py")]
             plan = self.quote(job.budget, sum(path.stat().st_size for path in files))
             inputs = [{"path": p.name, "sha256": _sha256(p), "size_bytes": p.stat().st_size} for p in files]
             job.progress(f"Asking the GPU controller for {plan['gpu']}, at most US${plan['max_cost']:.2f}...")
             request = {
-                "spec": job_spec(plan["gpu"], f"{plan['max_cost']:.2f}", inputs),
+                "spec": self._spec(plan["gpu"], f"{plan['max_cost']:.2f}", inputs),
                 "idempotency_key": uuid.uuid4().hex,  # A repeated request returns the same job.
             }
             job_id = self._persist(lambda: self._json("POST", "/v1/jobs", request))["job_id"]
@@ -179,8 +194,7 @@ class CloudBackend(VoiceBackend):
             archive = Path(folder) / "voice.zip"
             self._download(job_id, archive)
             _extract(archive, job.output_dir)
-        result = read_result(job.output_dir)
-        return TrainingResult(result.moods, {**result.details, "gpu": plan["gpu"], "cloud_job": job_id})
+        return {"gpu": plan["gpu"], "cloud_job": job_id}
 
     def _follow(self, job_id: str, progress: Callable[[str], None]) -> dict:
         """Wait until the controller confirms that the rented computer is gone."""
@@ -265,6 +279,34 @@ class CloudBackend(VoiceBackend):
             ) from error
 
 
+class CloudF5Backend(CloudBackend):
+    """Fine-tunes F5-TTS with the same worker as on this computer. Speech is still generated here."""
+
+    # The same PyTorch as engines/f5/requirements.txt.
+    image = "pytorch/pytorch:2.8.0-cuda12.6-cudnn9-runtime@sha256:dab81780fd94483b67b4b5679cc0024939b08e48540d39476d284cb29002ed69"
+    minutes, download_gb = 45, "3"
+
+    def __init__(self, local: ExternalBackend, **options):
+        super().__init__(**options)
+        self._local = local
+        self.name, self.title, self.description = local.name, local.title, local.description
+        self.experimental, self.supports_speed = local.experimental, local.supports_speed
+
+    def check_ready(self) -> None:
+        self._local.check_ready()  # Without it, the finished voice could not speak.
+        super().check_ready()
+
+    def train(self, job: TrainingJob) -> TrainingResult:
+        return self._local.train(job, self._tune)
+
+    def _tune(self, job: TrainingJob, clips: list[dict], reference: Path) -> dict:
+        rented = self._run(job, lambda path: _write_engine_bundle(path, job, clips, self._local.worker))
+        done = job.output_dir / "done.json"
+        details = json.loads(done.read_text(encoding="utf-8"))
+        done.unlink()
+        return {**details, **rented}
+
+
 def _sha256(path: Path) -> str:
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -287,6 +329,28 @@ def _write_bundle(path: Path, job: TrainingJob) -> None:
             rows.append(json.dumps({key: row[key] for key in ("audio", "text", "mood")}))
             bundle.write(job.dataset.path / row["audio"], f"dataset/{row['audio']}")
         bundle.writestr("dataset/metadata.jsonl", "\n".join(rows))
+
+
+def _write_engine_bundle(path: Path, job: TrainingJob, clips: list[dict], worker: Worker) -> None:
+    """Pack an experimental engine's own code with the audio and dialogue. Names stay on this computer."""
+    listing = "import importlib.metadata as m; print(*(f'{d.name}=={d.version}' for d in m.distributions()), sep='\\n')"
+    installed = subprocess.run([str(worker.python), "-c", listing], capture_output=True, text=True, check=True).stdout
+    lines = (worker.folder / "requirements.txt").read_text(encoding="utf-8").split()
+    options = {
+        "engine": worker.folder.name,
+        "requirements": [line for line in lines if "==" in line],
+        "request": {"action": "train", "steps": job.steps, "clips": [
+            {"audio": f"dataset/{number}.wav", "text": clip["text"], "duration": clip["duration"]}
+            for number, clip in enumerate(clips)
+        ]},
+    }
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("job.json", json.dumps(options))
+        bundle.writestr("constraints.txt", installed)  # So that the rented computer gets the versions tested here.
+        for file in (*worker.folder.parent.glob("*.py"), *worker.folder.glob("*.py")):
+            bundle.write(file, f"engines/{file.relative_to(worker.folder.parent).as_posix()}")
+        for number, clip in enumerate(clips):
+            bundle.write(clip["audio"], f"dataset/{number}.wav")
 
 
 def _extract(archive: Path, folder: Path) -> None:

@@ -41,6 +41,8 @@ class SynthesisRequest:
     """Where to write a PCM WAV."""
     speed: float = 1.0
     """Pace, where 1 is natural. Only set for backends with ``supports_speed``."""
+    progress: Callable[[str], None] = lambda message: None
+    """Say what is happening. Never include the words being spoken."""
 
 
 class VoiceBackend(ABC):
@@ -70,11 +72,14 @@ class VoiceBackend(ABC):
 
 def default_backends() -> list[VoiceBackend]:
     """Installed engines in order of preference; empty without the ``speech`` extra."""
-    from .cloud import CloudBackend
+    from .cloud import CloudBackend, CloudF5Backend
     from .cloud_control import CloudControl
     from .engines import SpeechT5Backend, speech_installed
     from .external import external_backends
 
     if not speech_installed():
         return []
-    return [SpeechT5Backend(), CloudBackend(control=CloudControl.find()), *external_backends()]
+    control, external = CloudControl.find(), external_backends()
+    f5 = next(backend for backend in external if backend.name == "f5-tuned")
+    # The first backend with a voice's name speaks it, so the local ones go before their cloud twins.
+    return [SpeechT5Backend(), CloudBackend(control=control), *external, CloudF5Backend(f5, control=control)]

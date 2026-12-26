@@ -54,6 +54,7 @@ def serve(speak, train=None) -> None:
     import torch
 
     reply(ready=True)
+    message = "Loading the voice..."  # Importing an engine for the first line takes several seconds.
     for line in sys.stdin:
         request = json.loads(line)
         started = time.monotonic()
@@ -62,6 +63,8 @@ def serve(speak, train=None) -> None:
             if request["action"] == "train":
                 details = train(request)
             else:
+                progress(message)
+                message = "Talking..."
                 torch.manual_seed(request.get("seed", 0))
                 audio, rate = speak(request)
                 soundfile.write(request["output"], audio, rate, subtype="PCM_16")

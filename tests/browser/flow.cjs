@@ -65,6 +65,7 @@ async function open(args, permissions) {
   await page.check("[value=local]");
   await page.click("#start-training");
   await page.getByText("voice is ready (version 1)").waitFor();
+  await page.getByText(/Finished in \d+ s\. Open Speak/).waitFor();
   await page.screenshot({ path: `${shots}/train.png`, fullPage: true });
 
   await page.click("#tab-speak");

@@ -22,6 +22,8 @@ def train(folder: str, options: list[str]) -> None:
     original = Trainer.train
     Trainer.train = lambda self, data, **kw: original(self, data, **{**kw, "num_workers": 2})
     data = Path(str(files("f5_tts").joinpath("../../data"))).resolve()
+    for base in (data, data.with_name("ckpts")):  # Linux cannot follow a path through a missing folder.
+        base.mkdir(exist_ok=True)
     sys.argv = ["finetune_cli", "--dataset_name", os.path.relpath(folder, data).replace("\\", "/"), *options]
     finetune_cli.main()
     print(f"peak_gb={torch.cuda.max_memory_reserved() / 1e9:.2f}", flush=True)

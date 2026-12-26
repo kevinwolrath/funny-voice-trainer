@@ -41,8 +41,7 @@ class SpeechT5Backend(VoiceBackend):
     def train(self, job: TrainingJob) -> TrainingResult:
         from . import speecht5
 
-        with graphics_card.lock:
-            graphics_card.claim(self, self._release)
+        with graphics_card.use(self, self._release, job.progress):
             self._loaded = None  # Free GPU memory held by a loaded voice.
             speecht5.train(
                 job.dataset.path,
@@ -55,10 +54,11 @@ class SpeechT5Backend(VoiceBackend):
     def synthesize(self, request: SynthesisRequest) -> None:
         from . import speecht5
 
-        with graphics_card.lock:
-            graphics_card.claim(self, self._release)
+        with graphics_card.use(self, self._release, request.progress):
             if not self._loaded or self._loaded[0] != request.model_dir:
+                request.progress("Loading the voice...")
                 self._loaded = None
                 self._loaded = (request.model_dir, speecht5.Voice(request.model_dir))
+            request.progress("Talking...")
             self._loaded[1].say(request.text, request.mood, request.output_path)
 

@@ -38,6 +38,7 @@ def speak(request):
     weights = Path(request["model"]) / "weights"
     source = weights if weights.is_dir() else base
     if loaded[0] != source:
+        progress("Loading the voice...")
         if loaded[1]:
             loaded[1].llama_queue.put(None)  # Ends the previous model's thread.
         loaded = (None, None)
@@ -45,6 +46,7 @@ def speak(request):
         queue = launch_thread_safe_queue(checkpoint_path=str(source), device="cuda", precision=torch.bfloat16, compile=False)
         decoder = load_model(config_name="firefly_gan_vq", checkpoint_path=str(base / DECODER), device="cuda")
         loaded = (source, TTSInferenceEngine(llama_queue=queue, decoder_model=decoder, precision=torch.bfloat16, compile=False))
+        progress("Talking...")
     reference = ServeReferenceAudio(audio=Path(request["reference_audio"]).read_bytes(), text=request["reference_text"])
     for result in loaded[1].inference(ServeTTSRequest(text=request["text"], references=[reference], seed=request.get("seed", 0))):
         if result.code == "error":

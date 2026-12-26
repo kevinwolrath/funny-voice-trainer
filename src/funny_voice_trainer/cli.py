@@ -159,7 +159,8 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
         serve(library, args.port, not args.no_browser, service.backends)
     elif args.command == "speak":
         output = service.speak(
-            args.speaker, args.mood, args.text, args.output, version=args.model_version, overwrite=args.overwrite
+            args.speaker, args.mood, args.text, args.output, version=args.model_version, overwrite=args.overwrite,
+            progress=_show_progress(),
         )
         print(f"Saved {output}")
     elif args.command == "export":
