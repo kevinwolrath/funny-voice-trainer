@@ -167,6 +167,25 @@ function remove(s) {
 
 const engineTitle = (name) => state.engines.find((e) => e.name === name)?.title ?? name;
 
+/** Buttons for the tags in tags.py. Moods and pace wrap the selected words; pauses and sounds go in at the cursor. */
+function drawTags(model) {
+  const pace = state.engines.find((e) => e.name === model.engine)?.supports_speed ? ["slow", "fast"] : [];
+  const button = (name, wraps) => el("button", { type: "button", className: "quiet", textContent: `<${name}>`, onclick: () => addTag(name, wraps) });
+  $("tags").replaceChildren(
+    ...[...model.moods, ...pace, "long"].map((name) => button(name, true)),
+    ...["pause", ...state.sounds].map((name) => button(name, false)));
+}
+
+function addTag(name, wraps) {
+  const box = $("speech");
+  const { selectionStart: start, selectionEnd: end } = box;
+  const words = wraps ? box.value.slice(start, end) : "";
+  const text = wraps ? `<${name}>${words}</${name}>` : `<${name}>`;
+  box.setRangeText(text, wraps ? start : end, end, "end");
+  if (wraps && !words) box.selectionStart = box.selectionEnd = start + name.length + 2; // Type between the tags.
+  box.focus();
+}
+
 function drawSpeak() {
   const voices = state.speakers.filter((s) => s.models.length);
   $("no-voices").hidden = voices.length > 0;
@@ -179,6 +198,7 @@ function drawSpeak() {
     [m.version, `${m.version}${i ? "" : " (newest)"}: ${engineTitle(m.engine)}, ${new Date(m.created_at).toLocaleString()}`]));
   const model = versions.find((m) => String(m.version) === $("speak-version").value) ?? versions[0];
   moodChips($("speak-moods"), "speak-mood", model.moods);
+  drawTags(model);
 }
 
 const picked = new Set(); // IDs of ticked recordings.

@@ -74,3 +74,14 @@ def _convert_with_soundfile(source: Path, target: Path) -> bool:
     except (ImportError, OSError, RuntimeError):
         return False
     return True
+
+
+def join_wavs(pieces: list[Path], silences: list[float], output: Path) -> None:
+    """Join WAVs of the same format, each after its own number of seconds of silence."""
+    with wave.open(str(output), "wb") as joined:
+        for i, (piece, silence) in enumerate(zip(pieces, silences)):
+            with wave.open(str(piece), "rb") as part:
+                if i == 0:
+                    joined.setparams(part.getparams())
+                joined.writeframes(bytes(int(part.getframerate() * silence) * part.getsampwidth() * part.getnchannels()))
+                joined.writeframes(part.readframes(part.getnframes()))

@@ -33,6 +33,7 @@ from .errors import (
 from .importer import import_folder
 from .library import VoiceLibrary
 from .service import VoiceService
+from .tags import SOUNDS
 
 _STATIC = Path(__file__).parent / "static"
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -165,7 +166,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
         for backend in service.backends:
             entry = found.setdefault(backend.name, {
                 "name": backend.name, "title": backend.title or backend.name, "description": backend.description,
-                "experimental": backend.experimental, "devices": [], "problem": None,
+                "experimental": backend.experimental, "supports_speed": backend.supports_speed, "devices": [], "problem": None,
             })
             entry["devices"] += [device for device in backend.devices if device not in entry["devices"]]
             if "local" in backend.devices:
@@ -202,6 +203,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
             "moods": library.list_moods(),
             "job": runner.state(),
             "engines": engines(),
+            "sounds": list(SOUNDS),
             "default_budget": DEFAULT_BUDGET_USD,
             "max_budget": max_budget_usd(),
             "problems": problems,

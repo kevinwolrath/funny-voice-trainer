@@ -33,11 +33,12 @@ class Engine:
     title: str
     licence: str
     can_tune: bool = True
+    supports_speed: bool = False
 
 
 ENGINES = (
     Engine("qwen3", "Qwen3-TTS 0.6B", "Apache 2.0"),
-    Engine("f5", "F5-TTS", "non-commercial use only"),
+    Engine("f5", "F5-TTS", "non-commercial use only", supports_speed=True),
     Engine("chatterbox", "Chatterbox", "MIT", can_tune=False),
     Engine("fish", "Fish Speech 1.5", "non-commercial use only"),
 )
@@ -136,6 +137,7 @@ class ExternalBackend(VoiceBackend):
 
     def __init__(self, engine: Engine, worker: Worker, tuned: bool):
         self.engine, self._worker, self._tuned = engine, worker, tuned
+        self.supports_speed = engine.supports_speed
         self.name = f"{engine.folder}-{'tuned' if tuned else 'clone'}"
         self.title = f"{engine.title}, {'fine-tuned' if tuned else 'instant copy'}"
         self.description = (
@@ -174,7 +176,7 @@ class ExternalBackend(VoiceBackend):
         reference = json.loads((request.model_dir / "references.json").read_text(encoding="utf-8"))[request.mood]
         return self._worker.request({
             "action": "speak", "text": request.text, "mood": request.mood, "model": str(request.model_dir),
-            "output": str(request.output_path), "reference_text": reference["text"],
+            "output": str(request.output_path), "speed": request.speed, "reference_text": reference["text"],
             "seed": random.randrange(2**31),  # So that asking again gives another take.
             "reference_audio": str(request.model_dir / "references" / reference["audio"]),
         })

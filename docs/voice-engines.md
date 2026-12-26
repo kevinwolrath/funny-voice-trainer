@@ -56,3 +56,19 @@ Engines share identical packages on disk where they can. To remove an engine, de
 ## How moods work
 
 SpeechT5 learns each mood. The other engines have no trained mood setting: the app joins up to 12 seconds of clips from each mood into a reference, and the engine carries on in that manner. With eight or more clips in a mood, the app skips the fastest and slowest quarter, because engines copy long pauses and laughter. Clips over 12 seconds are not used as references.
+
+## After listening
+
+The owner first chose Chatterbox, then rejected it: no emotion, and too fast. Measurements of the public voice agree about the pace. These are letters spoken per second, from 20 real clips and 3 generated lines per mood:
+
+| | Normal | Angry | Amused | Sleepy | Disgusted |
+|---|---|---|---|---|---|
+| Real person | 13.1 | 12.0 | 9.2 | 6.9 | 7.8 |
+| F5-TTS, instant copy | 13.9 | 14.3 | 8.2 | 5.9 | 6.8 |
+| F5-TTS, fine-tuned | 14.2 | 14.3 | 8.2 | 5.9 | 7.0 |
+| Qwen3-TTS, instant copy | 14.9 | 14.0 | 10.4 | 11.8 | 12.0 |
+| Qwen3-TTS, fine-tuned | 12.7 | 13.3 | 7.1 | 7.4 | 8.4 |
+| Fish Speech, instant copy | 13.9 | 14.4 | 6.8 | 5.9 | 4.8 |
+| Chatterbox, instant copy | 17.5 | 14.1 | 10.9 | 11.5 | 13.3 |
+
+Tags were then added, so that one line can change mood and pace, draw out words, and pause. With F5-TTS, "sooooo stuuuuupid" took about 40% longer to say than the plain words. Fish Speech, instant copy, ran on for up to 47 seconds after some of the spelled-out sounds.

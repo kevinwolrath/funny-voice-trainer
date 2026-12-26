@@ -8,11 +8,12 @@ import wave
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 
-from .audio import inspect_wav
+from .audio import inspect_wav, join_wavs
 from .backends import SynthesisRequest, TrainingJob, VoiceBackend, default_backends
 from .config import DEFAULT_BUDGET_USD, max_budget_usd
 from .errors import ApprovalRequired, BackendError, BackendUnavailable, InvalidInput, NotFound, VoiceError
 from .library import Model, Speaker, VoiceLibrary, clean_mood, clean_text
+from .tags import split_line
 
 DEVICES = ("local", "runpod")
 
@@ -141,7 +142,10 @@ class VoiceService:
         version: int | None = None,
         overwrite: bool = False,
     ) -> Path:
-        """Generate a WAV with the speaker's latest, or a chosen, model version."""
+        """Generate a WAV with the speaker's latest, or a chosen, model version.
+
+        ``mood`` applies to words outside tags such as ``<angry>...</angry>``; see ``tags``.
+        """
         profile = self.library.get_speaker(speaker)
         mood, text = clean_mood(mood), clean_text(text, "Text")
         if output is not None:
@@ -158,21 +162,28 @@ class VoiceService:
             wanted = "trained model" if version is None else f"model version {version}"
             raise NotFound(f"{profile.name} has no {wanted}. Run train first.")
         model = models[-1]
-        if mood not in model.moods:
-            raise InvalidInput(
-                f'{profile.name}\'s model v{model.version} was not trained for mood "{mood}".'
-                f" Available: {', '.join(model.moods) or 'none'}."
-            )
+        parts = split_line(text, mood)
+        for part in parts:
+            if part.mood not in model.moods:
+                raise InvalidInput(
+                    f'{profile.name}\'s model v{model.version} was not trained for mood "{part.mood}".'
+                    f" Available: {', '.join(model.moods) or 'none'}."
+                )
         backend = next((b for b in self.backends if b.name == model.backend), None)
         if not backend:
             raise BackendUnavailable(f'The "{model.backend}" engine needed by this model is not installed.')
+        if not backend.supports_speed and any(part.speed != 1 for part in parts):
+            raise InvalidInput(f"{backend.title or backend.name} cannot change pace. Use slow and fast with an F5-TTS voice.")
         backend.check_ready()
 
         with self.library.workspace() as work:
             generated = work / "speech.wav"
             try:
-                backend.synthesize(SynthesisRequest(profile, mood, text, model.path, generated))
-                inspect_wav(generated)
+                pieces = [work / f"part-{i}.wav" for i in range(len(parts))]
+                for part, piece in zip(parts, pieces):
+                    backend.synthesize(SynthesisRequest(profile, part.mood, part.text, model.path, piece, part.speed))
+                    inspect_wav(piece)
+                join_wavs(pieces, [part.silence for part in parts], generated)
             except (wave.Error, EOFError, FileNotFoundError, InvalidInput) as error:
                 raise BackendError("Speech generation did not produce valid audio.") from error
             except VoiceError:

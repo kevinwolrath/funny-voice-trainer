@@ -24,7 +24,7 @@ def speak(request):
         loaded = (weights, F5TTS(ckpt_file=weights, use_ema=not weights))
     audio, rate, _ = loaded[1].infer(
         request["reference_audio"], request["reference_text"], request["text"],
-        show_info=lambda *_: None, seed=request.get("seed", 0),
+        show_info=lambda *_: None, seed=request.get("seed", 0), speed=request.get("speed", 1.0),
     )
     return audio, rate
 

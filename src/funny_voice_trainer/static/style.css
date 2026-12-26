@@ -58,6 +58,8 @@ audio { width: 100%; }
 article header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
 article h2 { overflow-wrap: anywhere; }
 .counts { color: var(--soft); margin: .2rem 0 .6rem; }
+.tags { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: 1rem; }
+.tags button { padding: .3rem .7rem; font-size: .9rem; width: auto; margin: 0; }
 #comparison { background: var(--card); border: 1px solid var(--line); border-radius: 1rem; padding: 1.1rem; margin-bottom: 1rem; }
 #comparison-list { list-style: none; padding: 0; margin: 0; }
 #comparison-list li { display: flex; flex-wrap: wrap; gap: .3rem 1rem; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: .6rem 0; }

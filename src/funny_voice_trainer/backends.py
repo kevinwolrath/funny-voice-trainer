@@ -39,6 +39,8 @@ class SynthesisRequest:
     model_dir: Path
     output_path: Path
     """Where to write a PCM WAV."""
+    speed: float = 1.0
+    """Pace, where 1 is natural. Only set for backends with ``supports_speed``."""
 
 
 class VoiceBackend(ABC):
@@ -48,6 +50,7 @@ class VoiceBackend(ABC):
     """Name shown to people. Defaults to ``name``."""
     description: str = ""
     experimental: bool = False
+    supports_speed: bool = False
     devices: Sequence[str] = ("local",)
 
     def check_ready(self) -> None:

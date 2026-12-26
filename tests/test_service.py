@@ -9,6 +9,7 @@ import wave
 
 import pytest
 
+from funny_voice_trainer.audio import inspect_wav
 from funny_voice_trainer import (
     ApprovalRequired,
     BackendError,
@@ -225,3 +226,40 @@ def test_real_backend_trains_and_speaks(library, make_wav, tiny_engine):
     service.train("Kevin", steps=20)
     with wave.open(str(service.speak("Kevin", "normal", "A brand new phrase"))) as wav:
         assert wav.getnframes() > 0
+
+
+def test_tags_change_mood_and_pace_within_a_line(service, backend):
+    service.train("Kevin")
+    backend.supports_speed = True
+    line = "Listen. <Sarcastic>Oh great! <slow>Just great.</slow></sarcastic> Now <angry fast>go!</>"
+    output = service.speak("Kevin", "angry", line)
+    assert [(r.text, r.mood, r.speed) for r in backend.requests] == [
+        ("Listen.", "angry", 1), ("Oh great!", "sarcastic", 1), ("Just great.", "sarcastic", 0.75), ("Now", "angry", 1), ("go!", "angry", 1.3),
+    ]
+    assert inspect_wav(output).duration == pytest.approx(5 * 0.1 + 4 * 0.2)
+
+
+def test_drawn_out_words_sounds_and_pauses(service, backend):
+    service.train("Kevin")
+    output = service.speak("Kevin", "angry", "<hmm> You're <long>so stupid</long>! <pause 1.5> <sarcastic>My, <Long>my</></sarcastic>! <pause><haha>")
+    assert [(r.text, r.mood) for r in backend.requests] == [
+        ("Hmmmm... You're sooooo stuuuuupid!", "angry"), ("My, myyyyy!", "sarcastic"), ("Ha ha ha ha!", "angry"),
+    ]
+    assert inspect_wav(output).duration == pytest.approx(3 * 0.1 + 1.5 + 0.7)
+
+
+def test_unusable_tags_are_explained_before_anything_is_said(service, backend):
+    service.train("Kevin")
+    with pytest.raises(InvalidInput, match='"scared".*Available: angry, sarcastic'):
+        service.speak("Kevin", "angry", "Hello. <scared>Eek!</scared>")
+    with pytest.raises(InvalidInput, match="cannot change pace"):
+        service.speak("Kevin", "angry", "<slow>Hello</slow>")
+    with pytest.raises(InvalidInput, match="no words"):
+        service.speak("Kevin", "angry", "<angry>...</angry>")
+    with pytest.raises(InvalidInput, match="Write a pause like"):
+        service.speak("Kevin", "angry", "Wait <pause forever> go")
+    with pytest.raises(InvalidInput, match="around the words"):
+        service.speak("Kevin", "angry", "<long>So stupid")
+    assert backend.requests == []
+    service.speak("Kevin", "angry", "2 < 3, and 4 > 3")
+    assert backend.requests[-1].text == "2 < 3, and 4 > 3"
