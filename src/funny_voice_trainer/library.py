@@ -328,13 +328,11 @@ class VoiceLibrary:
 
     # Datasets
 
-    def training_recordings(self, speakers: Iterable[str] | None = None, limit: int | None = None) -> list[Recording]:
+    def training_recordings(self, speakers: Iterable[str] | None = None, only: Iterable[str] | None = None) -> list[Recording]:
         """Return recordings to train on, or explain why there is nothing usable.
 
-        ``limit`` keeps only the first ones, in the order they were added.
+        ``only`` keeps just the recordings with these IDs.
         """
-        if limit is not None and limit < 1:
-            raise InvalidInput("The number of recordings to train on must be at least 1.")
         if speakers is None:
             recordings = self.list_recordings()
         else:
@@ -342,7 +340,13 @@ class VoiceLibrary:
             recordings = [r for name in profiles.values() for r in self.list_recordings(name)]
         if not recordings:
             raise InvalidInput("There are no recordings to use. Add some first.")
-        recordings = recordings[:limit]
+        if only is not None:
+            wanted = set(only)
+            recordings = [r for r in recordings if r.id in wanted]
+            if not wanted:
+                raise InvalidInput("No recordings were chosen.")
+            if len(recordings) != len(wanted):
+                raise InvalidInput("Some of the chosen recordings no longer exist or belong to someone else. Choose again.")
         for recording in recordings:
             if not self.audio_path(recording).is_file():
                 raise InvalidInput(
@@ -350,9 +354,9 @@ class VoiceLibrary:
                 )
         return recordings
 
-    def export_dataset(self, speakers: Iterable[str] | None = None, limit: int | None = None) -> Dataset:
+    def export_dataset(self, speakers: Iterable[str] | None = None, only: Iterable[str] | None = None) -> Dataset:
         """Snapshot labelled recordings for the given speakers, or for everyone."""
-        recordings = self.training_recordings(speakers, limit)
+        recordings = self.training_recordings(speakers, only)
         dataset_id = uuid.uuid4().hex
         with self.workspace() as work:
             folder = work / "dataset"

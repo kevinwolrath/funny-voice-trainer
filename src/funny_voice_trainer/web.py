@@ -106,7 +106,7 @@ class TrainRequest(SpeakerRequest):
     device: str = "local"
     budget: float | None = None
     approved: bool = False
-    limit: int | None = None
+    recording_ids: list[str] | None = None
 
 
 class CloudStartRequest(BaseModel):
@@ -288,7 +288,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
 
     @app.post("/api/cloud-plan")
     def cloud_plan(body: TrainRequest):
-        return service.cloud_plan(body.speaker, body.budget, body.limit)
+        return service.cloud_plan(body.speaker, body.budget, body.recording_ids)
 
     @app.post("/api/train", status_code=202)
     def train(body: TrainRequest):

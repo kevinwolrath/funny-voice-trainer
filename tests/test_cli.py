@@ -127,3 +127,11 @@ def test_consent_is_recorded(run, library, make_wav, capsys):
     assert library.get_speaker("Kevin").consent_at is None
     run("add", "--speaker", "Kevin", "--mood", "sad", "--file", make_wav("b.wav", 300), "--text", "Yo", "--consent")
     assert library.get_speaker("Kevin").consent_at
+
+
+def test_train_on_a_range(run, make_wav, capsys):
+    for i, mood in enumerate(["sad", "angry", "excited"]):
+        assert run("add", "--speaker", "Kevin", "--mood", mood, "--file", make_wav(f"{i}.wav", 300 + i), "--text", "Hi") == 0
+    assert run("train", "--speaker", "Kevin", "--range", "2-3", backends=[RecordingBackend()]) == 0
+    assert "Trained Kevin v1: angry, excited." in capsys.readouterr().out
+    assert run("train", "--speaker", "Kevin", "--range", "8-9", backends=[RecordingBackend()]) == 2

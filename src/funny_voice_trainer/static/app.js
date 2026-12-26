@@ -127,8 +127,8 @@ function speakerCard(s) {
   }
   // Thousands of rows would make the page crawl, so long lists open on request.
   const shown = expanded.has(s.id) ? s.recordings : s.recordings.slice(0, 50);
-  card.append(el("ul", { className: "clips" }, ...shown.map((r) => el("li", {},
-    el("p", {}, el("b", { textContent: r.mood }), ` ${r.text}`),
+  card.append(el("ul", { className: "clips" }, ...shown.map((r, i) => el("li", {},
+    el("p", {}, `${i + 1}. `, el("b", { textContent: r.mood }), ` ${r.text}`),
     el("button", { className: "quiet", textContent: "Play", ariaLabel: `Play ${r.text}`, onclick: () => {
       playing?.pause();
       playing = new Audio(`/api/recordings/${r.id}/audio`);
@@ -179,18 +179,58 @@ function drawSpeak() {
   moodChips($("speak-moods"), "speak-mood", model.moods);
 }
 
-const trainLimit = () => ($("limit").value ? Number($("limit").value) : null);
+const picked = new Set(); // IDs of ticked recordings.
+let pickerShows = "";
+
+const trainSpeaker = () => state.speakers.find((x) => x.name === $("train-speaker").value);
+
+/** The recordings the form asks for, in library order. */
+function chosenRecordings(s) {
+  const which = document.querySelector("[name=which]:checked").value;
+  if (which === "range") {
+    const [from, to] = [Number($("range-from").value) || 1, Number($("range-to").value) || s.count];
+    return s.recordings.slice(Math.max(from, 1) - 1, Math.max(to, 0));
+  }
+  return which === "pick" ? s.recordings.filter((r) => picked.has(r.id)) : s.recordings;
+}
+
+function drawPicker(s) {
+  options($("pick-mood"), [["", "all moods"], ...[...new Set(s.recordings.map((r) => r.mood))].sort().map((m) => [m, m])]);
+  const mood = $("pick-mood").value;
+  // Rebuilt only when it would differ: training redraws the page every second.
+  const shows = JSON.stringify([s.id, mood, s.recordings.map((r) => r.id)]);
+  if (shows === pickerShows) return;
+  pickerShows = shows;
+  $("picker").replaceChildren(...s.recordings.map((r, i) => [r, i + 1]).filter(([r]) => !mood || r.mood === mood).map(([r, number]) =>
+    el("label", {}, el("input", { type: "checkbox", value: r.id, checked: picked.has(r.id) }),
+      el("span", {}, `${number}. `, el("b", { textContent: r.mood }), ` ${r.text}`))));
+}
+
+function tick(boxes, on) {
+  for (const box of boxes) {
+    box.checked = on;
+    if (on) picked.add(box.value);
+    else picked.delete(box.value);
+  }
+  drawTrain();
+}
 
 function drawTrain() {
   options($("train-speaker"), state.speakers.map((s) => [s.name, s.name]));
-  const s = state.speakers.find((x) => x.name === $("train-speaker").value);
+  const s = trainSpeaker();
+  const which = document.querySelector("[name=which]:checked").value;
+  const used = s ? chosenRecordings(s) : [];
+  $("range-row").hidden = which !== "range";
+  $("pick-row").hidden = which !== "pick";
+  $("range-to").placeholder = s?.count ?? "";
+  if (s && which === "pick") drawPicker(s);
   let summary = "Record some clips first.";
   if (s) {
-    const used = s.recordings.slice(0, trainLimit() ?? s.count);
     const moods = [...new Set(used.map((r) => r.mood))].sort();
     const duration = used.reduce((total, r) => total + r.duration, 0);
-    summary = `${used.length < s.count ? `The first ${used.length} of ` : ""}${clips(s.count)}, ${seconds(duration)}${moods.length ? `: ${moods.join(", ")}` : ""}.`;
-    if (duration < 180) summary += " It can train now, but three minutes or more, with several clips per mood, will sound much better.";
+    summary = `${used.length < s.count ? `${used.length} of ` : ""}${clips(s.count)}, ${seconds(duration)}${moods.length ? `: ${moods.join(", ")}` : ""}.`;
+    if (!used.length) summary = "No recordings chosen yet.";
+    else if (duration < 180) summary += " It can train now, but three minutes or more, with several clips per mood, will sound much better.";
   }
   $("train-summary").textContent = summary;
   for (const device of ["local", "runpod"]) {
@@ -206,7 +246,7 @@ function drawTrain() {
   if (!$("budget").value) $("budget").value = Math.min(state.default_budget, state.max_budget ?? Infinity);
   const job = state.job;
   const running = job.status === "running";
-  $("start-training").disabled = running || !s?.count || Boolean(state.problems[device]);
+  $("start-training").disabled = running || !used.length || Boolean(state.problems[device]);
   $("job").hidden = job.status === "idle";
   $("job-title").textContent = {
     running: `Training ${job.speaker}...`,
@@ -406,7 +446,19 @@ $("import-form").onsubmit = (event) => {
 // Training
 
 $("train-speaker").onchange = drawTrain;
-$("limit").oninput = drawTrain;
+for (const id of ["range-from", "range-to", "pick-mood"]) $(id).oninput = drawTrain;
+$("which").onchange = drawTrain;
+
+let lastTicked = null;
+$("picker").onclick = ({ target, shiftKey }) => {
+  if (target.type !== "checkbox") return;
+  const boxes = [...$("picker").querySelectorAll("input")];
+  const [a, b] = [boxes.indexOf(target), shiftKey ? boxes.indexOf(lastTicked) : -1];
+  tick(b < 0 ? [target] : boxes.slice(Math.min(a, b), Math.max(a, b) + 1), target.checked);
+  lastTicked = target;
+};
+$("pick-all").onclick = () => tick($("picker").querySelectorAll("input"), true);
+$("pick-none").onclick = () => tick($("picker").querySelectorAll("input"), false);
 document.querySelectorAll("[name=device]").forEach((radio) => { radio.onchange = drawTrain; });
 
 function approveCloud(plan) {
@@ -453,7 +505,10 @@ $("train-form").onsubmit = (event) => {
   event.preventDefault();
   attempt($("start-training"), async () => {
     const device = document.querySelector("[name=device]:checked").value;
-    const request = { speaker: $("train-speaker").value, device, limit: trainLimit() };
+    const request = { speaker: $("train-speaker").value, device };
+    const s = trainSpeaker();
+    const used = chosenRecordings(s);
+    if (used.length < s.count) request.recording_ids = used.map((r) => r.id);
     if (device === "runpod") {
       request.budget = Number($("budget").value);
       if (!(await approveCloud(await api("/api/cloud-plan", { json: request })))) return;

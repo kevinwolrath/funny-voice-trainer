@@ -46,6 +46,13 @@ audio { width: 100%; }
 .problem { color: var(--bad); }
 #notice { position: sticky; top: .5rem; z-index: 1; padding: .7rem 1rem; border-radius: .75rem; background: var(--brand); color: var(--on); margin: 0 0 1rem; }
 #notice.bad { background: var(--bad); color: var(--card); }
+#range-row, #pick-row { margin-top: .7rem; }
+#range-row input { width: 7rem; }
+#pick-row select { width: auto; }
+#picker { max-height: 22rem; overflow-y: auto; border: 1px solid var(--line); border-radius: .6rem; }
+#picker label { display: flex; gap: .6rem; align-items: baseline; margin: 0; padding: .4rem .7rem; font-weight: normal; border-bottom: 1px solid var(--line); user-select: none; cursor: pointer; }
+#picker input { width: auto; min-height: 0; flex: none; }
+#picker span { min-width: 0; overflow-wrap: anywhere; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 article header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
 article h2 { overflow-wrap: anywhere; }

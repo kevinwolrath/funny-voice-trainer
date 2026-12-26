@@ -34,7 +34,7 @@ Only `file`, `transcript`, `delivery` and `speaker` must be filled in; the other
 
 ## Train on part of a library
 
-Add as many recordings as you like, then enter a number under **How many recordings?** on the Train page, or use `--limit 200`, to train on only the first ones. First means the order they were added, which for a folder is the order of the CSV rows. The page shows which moods that includes: a voice can only learn moods it was trained on.
+Add as many recordings as you like, then choose **A range** or **Pick them** under **Which recordings?** on the Train page. On the command line, use `--range 1-200`. Clips are numbered in the order they were added, which for a folder is the order of the CSV rows; deleting a clip renumbers the ones after it. The page shows which moods your choice includes: a voice can only learn moods it was trained on.
 
 ## Train on RunPod
 

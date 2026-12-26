@@ -15,6 +15,13 @@ from .service import DEVICES, VoiceService
 _EXIT_CODES = {InvalidInput: 2, ConflictError: 2, NotFound: 3, BackendUnavailable: 4, ApprovalRequired: 5}
 
 
+def _range(value: str) -> tuple[int, int]:
+    first, _, last = value.partition("-")
+    if not (first.isdecimal() and last.isdecimal() and 1 <= int(first) <= int(last)):
+        raise argparse.ArgumentTypeError("use two numbers, such as 1-200")
+    return int(first), int(last)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="voice.py",
@@ -51,7 +58,9 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--device", choices=DEVICES, default="local")
     train.add_argument("--budget", type=float, help="maximum US dollars for a runpod run")
 
-    train.add_argument("--limit", type=int, help="train on only the first N recordings, in the order they were added")
+    train.add_argument(
+        "--range", type=_range, metavar="FROM-TO", help="train on only these recordings, numbered in the order they were added"
+    )
     train.add_argument("--steps", type=int, help="training steps; more takes longer (default: chosen for the device)")
     train.add_argument(
         "--approve-cloud", action="store_true", help="agree to upload these recordings to RunPod and spend up to --budget"
@@ -123,13 +132,17 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
     elif args.command == "list":
         _list(args, library)
     elif args.command == "train":
+        chosen = None
+        if args.range:
+            first, last = args.range
+            chosen = [r.id for r in library.list_recordings(args.speaker)[first - 1:last]]
         model = service.train(
             args.speaker,
             device=args.device,
             budget=args.budget,
             approved=args.approve_cloud,
             steps=args.steps,
-            limit=args.limit,
+            recording_ids=chosen,
             progress=lambda message: print(message, file=sys.stderr),
         )
         print(f"Trained {model.speaker} v{model.version}: {', '.join(model.moods)}.")

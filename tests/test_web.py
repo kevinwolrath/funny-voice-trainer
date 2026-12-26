@@ -161,16 +161,20 @@ def test_cloud_needs_approval_and_budget(client, backend, make_wav):
     assert wait(client)["status"] == "done"
 
 
-def test_only_the_first_recordings_are_trained(client, backend, make_wav):
-    """Owner request 2026-12-26: add many recordings, train on the first N."""
+def test_only_the_chosen_recordings_are_trained(client, make_wav):
+    """Owner request 2026-12-26: add many recordings, train on a range or a selection."""
+    other = add(client, make_wav("other.wav", 900), speaker="Someone Else").json()["id"]
     for i, mood in enumerate(["angry", "sad", "excited"]):
         add(client, make_wav(f"{i}.wav", 200 + i), mood=mood, text=f"Line {i}")
-    assert client.post("/api/cloud-plan", json={"speaker": "Uncle Bob", "limit": 2}).json()["recordings"] == 2
-    assert client.post("/api/train", json={"speaker": "Uncle Bob", "limit": 0}).status_code == 422
-    assert client.post("/api/train", json={"speaker": "Uncle Bob", "limit": 2}).status_code == 202
+    bob = lambda: next(s for s in client.get("/api/state").json()["speakers"] if s["name"] == "Uncle Bob")  # noqa: E731
+    first, _, third = (r["id"] for r in bob()["recordings"])
+    body = {"speaker": "Uncle Bob", "recording_ids": [third, first]}
+    assert client.post("/api/cloud-plan", json=body).json()["recordings"] == 2
+    for bad in ([], [first, "gone"], [first, other]):
+        assert client.post("/api/train", json={**body, "recording_ids": bad}).status_code == 422
+    assert client.post("/api/train", json=body).status_code == 202
     assert wait(client)["status"] == "done"
-    model = client.get("/api/state").json()["speakers"][0]["models"][0]
-    assert sorted(model["moods"]) == ["angry", "sad"]
+    assert sorted(bob()["models"][0]["moods"]) == ["angry", "excited"]
 
 
 def test_cloud_can_be_started_and_stopped_from_the_website(library, make_wav):

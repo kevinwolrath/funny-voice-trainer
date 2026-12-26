@@ -65,8 +65,27 @@ clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pr
     <label for="train-speaker">Whose voice?</label>
     <select id="train-speaker"></select>
     <p id="train-summary" class="hint"></p>
-    <label for="limit">How many recordings? <small>The first ones you added. Leave empty to use them all.</small></label>
-    <input id="limit" type="number" min="1" step="1" placeholder="All">
+    <fieldset>
+      <legend>Which recordings?</legend>
+      <div class="chips" id="which">
+        <label><input type="radio" name="which" value="all" checked><span>All</span></label>
+        <label><input type="radio" name="which" value="range"><span>A range</span></label>
+        <label><input type="radio" name="which" value="pick"><span>Pick them</span></label>
+      </div>
+      <div id="range-row" class="row" hidden>
+        <label for="range-from">From</label> <input id="range-from" type="number" min="1" step="1" value="1">
+        <label for="range-to">to</label> <input id="range-to" type="number" min="1" step="1">
+      </div>
+      <div id="pick-row" hidden>
+        <div class="row">
+          <label for="pick-mood">Show</label> <select id="pick-mood"></select>
+          <button type="button" class="quiet" id="pick-all">Tick all shown</button>
+          <button type="button" class="quiet" id="pick-none">Untick all shown</button>
+        </div>
+        <p class="hint">Tick one clip, then hold Shift and tick another to tick everything between them.</p>
+        <div id="picker"></div>
+      </div>
+    </fieldset>
     <fieldset>
       <legend>Where should it train?</legend>
       <label class="choice"><input type="radio" name="device" value="local" checked>
