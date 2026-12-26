@@ -328,8 +328,13 @@ class VoiceLibrary:
 
     # Datasets
 
-    def training_recordings(self, speakers: Iterable[str] | None = None) -> list[Recording]:
-        """Return recordings to train on, or explain why there is nothing usable."""
+    def training_recordings(self, speakers: Iterable[str] | None = None, limit: int | None = None) -> list[Recording]:
+        """Return recordings to train on, or explain why there is nothing usable.
+
+        ``limit`` keeps only the first ones, in the order they were added.
+        """
+        if limit is not None and limit < 1:
+            raise InvalidInput("The number of recordings to train on must be at least 1.")
         if speakers is None:
             recordings = self.list_recordings()
         else:
@@ -337,6 +342,7 @@ class VoiceLibrary:
             recordings = [r for name in profiles.values() for r in self.list_recordings(name)]
         if not recordings:
             raise InvalidInput("There are no recordings to use. Add some first.")
+        recordings = recordings[:limit]
         for recording in recordings:
             if not self.audio_path(recording).is_file():
                 raise InvalidInput(
@@ -344,9 +350,9 @@ class VoiceLibrary:
                 )
         return recordings
 
-    def export_dataset(self, speakers: Iterable[str] | None = None) -> Dataset:
+    def export_dataset(self, speakers: Iterable[str] | None = None, limit: int | None = None) -> Dataset:
         """Snapshot labelled recordings for the given speakers, or for everyone."""
-        recordings = self.training_recordings(speakers)
+        recordings = self.training_recordings(speakers, limit)
         dataset_id = uuid.uuid4().hex
         with self.workspace() as work:
             folder = work / "dataset"

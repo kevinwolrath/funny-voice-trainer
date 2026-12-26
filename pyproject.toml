@@ -20,7 +20,7 @@ speech = [
     "torch>=2.6",
     "transformers>=5,<6",
 ]
-web = ["fastapi>=0.115", "python-multipart>=0.0.20", "uvicorn>=0.30"]
+web = ["fastapi>=0.115", "psutil>=6", "python-multipart>=0.0.20", "uvicorn>=0.30"]
 dev = ["pytest>=8", "httpx>=0.27"]
 
 [tool.setuptools.packages.find]

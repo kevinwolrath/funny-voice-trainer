@@ -47,10 +47,11 @@ def build_parser() -> argparse.ArgumentParser:
     listing.add_argument("--speaker", help="show only this speaker, with each recording")
     listing.add_argument("--json", action="store_true", help="machine-readable output including recordings")
 
-    train = command("train", "train a new model version on all of a speaker's recordings")
+    train = command("train", "train a new model version on a speaker's recordings")
     train.add_argument("--device", choices=DEVICES, default="local")
     train.add_argument("--budget", type=float, help="maximum US dollars for a runpod run")
 
+    train.add_argument("--limit", type=int, help="train on only the first N recordings, in the order they were added")
     train.add_argument("--steps", type=int, help="training steps; more takes longer (default: chosen for the device)")
     train.add_argument(
         "--approve-cloud", action="store_true", help="agree to upload these recordings to RunPod and spend up to --budget"
@@ -128,6 +129,7 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
             budget=args.budget,
             approved=args.approve_cloud,
             steps=args.steps,
+            limit=args.limit,
             progress=lambda message: print(message, file=sys.stderr),
         )
         print(f"Trained {model.speaker} v{model.version}: {', '.join(model.moods)}.")

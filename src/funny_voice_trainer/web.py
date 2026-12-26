@@ -56,13 +56,13 @@ class TrainingRunner:
         state = self.state()
         return state["status"] == "running" and device in (None, state["device"])
 
-    def start(self, speaker: str, device: str, budget: float | None, approved: bool) -> None:
+    def start(self, speaker: str, device: str, **options) -> None:
         with self._lock:
             if self._state["status"] == "running":
                 raise ConflictError("Training is already running. Wait for it to finish or stop it first.")
             self._state = {"status": "running", "speaker": speaker, "device": device, "messages": []}
             self._cancel.clear()
-            self._thread = threading.Thread(target=self._run, args=(speaker, device, budget, approved))
+            self._thread = threading.Thread(target=self._run, args=(speaker, device, options))
             self._thread.start()
 
     def cancel(self) -> None:
@@ -80,11 +80,9 @@ class TrainingRunner:
         if self._cancel.is_set():
             raise TrainingCancelled("Training was stopped. Nothing was saved.")
 
-    def _run(self, speaker: str, device: str, budget: float | None, approved: bool) -> None:
+    def _run(self, speaker: str, device: str, options: dict) -> None:
         try:
-            model = self._service.train(
-                speaker, device=device, budget=budget, approved=approved, progress=self._progress
-            )
+            model = self._service.train(speaker, device=device, progress=self._progress, **options)
             outcome = {"status": "done", "version": model.version}
         except TrainingCancelled as error:
             outcome = {"status": "cancelled", "error": str(error)}
@@ -108,6 +106,12 @@ class TrainRequest(SpeakerRequest):
     device: str = "local"
     budget: float | None = None
     approved: bool = False
+    limit: int | None = None
+
+
+class CloudStartRequest(BaseModel):
+    prepaid_without_auto_pay: bool = False
+    accept_watchdog_on_this_computer: bool = False
 
 
 class SpeakRequest(SpeakerRequest):
@@ -120,6 +124,8 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
     service = VoiceService(library, backends)
     library = service.library
     runner = TrainingRunner(service)
+    # The backend whose GPU controller this website can start and stop, if one is set up here.
+    cloud = next((b for b in service.backends if getattr(b, "control", None)), None)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -171,13 +177,18 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
             }
             for s in library.summary()
         ]
+        problems = {device: service.device_problem(device) for device in ("local", "runpod")}
+        cloud_running = bool(cloud and cloud.control.running)
+        if cloud and not cloud_running:
+            problems["runpod"] = problems["runpod"] or "Cloud training is off. Press Start cloud training first."
         return {
             "speakers": speakers,
             "moods": library.list_moods(),
             "job": runner.state(),
             "default_budget": DEFAULT_BUDGET_USD,
             "max_budget": max_budget_usd(),
-            "problems": {device: service.device_problem(device) for device in ("local", "runpod")},
+            "problems": problems,
+            "cloud": {"can_start": bool(cloud), "running": cloud_running},
         }
 
     @app.post("/api/recordings", status_code=201)
@@ -257,14 +268,33 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
         dataset = library.export_dataset([body.speaker])
         return {"path": str(dataset.path), "count": dataset.count}
 
+    @app.post("/api/cloud/start")
+    def start_cloud(body: CloudStartRequest):
+        if not cloud:
+            raise BackendUnavailable("The GPU controller is not set up on this computer.")
+        if not (body.prepaid_without_auto_pay and body.accept_watchdog_on_this_computer):
+            raise ApprovalRequired("Confirm both statements before starting cloud training.")
+        cloud.start_controller()
+        return {}
+
+    @app.post("/api/cloud/stop")
+    def stop_cloud():
+        if not cloud:
+            raise BackendUnavailable("The GPU controller is not set up on this computer.")
+        if runner.running("runpod"):
+            raise ConflictError("Cloud training is still running. Stop the training first.")
+        cloud.stop_controller()
+        return {}
+
     @app.post("/api/cloud-plan")
     def cloud_plan(body: TrainRequest):
-        return service.cloud_plan(body.speaker, body.budget)
+        return service.cloud_plan(body.speaker, body.budget, body.limit)
 
     @app.post("/api/train", status_code=202)
     def train(body: TrainRequest):
-        service.check_training(body.speaker, device=body.device, budget=body.budget, approved=body.approved)
-        runner.start(body.speaker, body.device, body.budget, body.approved)
+        options = body.model_dump()
+        service.check_training(**options)
+        runner.start(**options)
         return runner.state()
 
     @app.post("/api/train/cancel")

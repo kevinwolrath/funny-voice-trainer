@@ -20,6 +20,7 @@ def clean_environment(monkeypatch):
     monkeypatch.delenv("FUNNY_VOICE_MAX_BUDGET_USD", raising=False)
     # Never talk to a real GPU controller, whatever the environment or .env says.
     monkeypatch.setenv("CGC_SERVER", "http://127.0.0.1:9")
+    monkeypatch.setenv("CLOUD_GPU_CONTROLLER", "/no/such/controller")
 
 
 @pytest.fixture

@@ -27,6 +27,24 @@ class CloudDouble(RecordingBackend):
         return {"gpu": "Test GPU", "price_per_hour": 0.5, "max_minutes": 60}
 
 
+class ControlDouble:
+    running = False
+
+
+class SwitchableCloud(CloudDouble):
+    """A cloud engine whose GPU controller the website can start and stop."""
+
+    def __init__(self):
+        super().__init__()
+        self.control = ControlDouble()
+
+    def start_controller(self):
+        self.control.running = True
+
+    def stop_controller(self):
+        self.control.running = False
+
+
 @pytest.fixture
 def backend():
     return CloudDouble()
@@ -141,6 +159,39 @@ def test_cloud_needs_approval_and_budget(client, backend, make_wav):
     assert backend.jobs == []
     assert client.post("/api/train", json={**request, "approved": True}).status_code == 202
     assert wait(client)["status"] == "done"
+
+
+def test_only_the_first_recordings_are_trained(client, backend, make_wav):
+    """Owner request 2026-12-26: add many recordings, train on the first N."""
+    for i, mood in enumerate(["angry", "sad", "excited"]):
+        add(client, make_wav(f"{i}.wav", 200 + i), mood=mood, text=f"Line {i}")
+    assert client.post("/api/cloud-plan", json={"speaker": "Uncle Bob", "limit": 2}).json()["recordings"] == 2
+    assert client.post("/api/train", json={"speaker": "Uncle Bob", "limit": 0}).status_code == 422
+    assert client.post("/api/train", json={"speaker": "Uncle Bob", "limit": 2}).status_code == 202
+    assert wait(client)["status"] == "done"
+    model = client.get("/api/state").json()["speakers"][0]["models"][0]
+    assert sorted(model["moods"]) == ["angry", "sad"]
+
+
+def test_cloud_can_be_started_and_stopped_from_the_website(library, make_wav):
+    """Owner request 2026-12-26: no terminal is needed to run cloud training."""
+    agreed = {"prepaid_without_auto_pay": True, "accept_watchdog_on_this_computer": True}
+    with TestClient(create_app(library, [SwitchableCloud()]), base_url="http://localhost:8000") as client:
+        state = client.get("/api/state").json()
+        assert state["cloud"] == {"can_start": True, "running": False} and "Start" in state["problems"]["runpod"]
+        for missing in agreed:
+            assert client.post("/api/cloud/start", json={**agreed, missing: False}).status_code == 403
+        assert client.get("/api/state").json()["cloud"]["running"] is False
+        assert client.post("/api/cloud/start", json=agreed).status_code == 200
+        state = client.get("/api/state").json()
+        assert state["cloud"]["running"] is True and state["problems"]["runpod"] is None
+        assert client.post("/api/cloud/stop").status_code == 200
+        assert client.get("/api/state").json()["cloud"]["running"] is False
+
+
+def test_cloud_switch_needs_a_controller(client):
+    assert client.get("/api/state").json()["cloud"] == {"can_start": False, "running": False}
+    assert client.post("/api/cloud/stop").status_code == 503
 
 
 def test_other_websites_cannot_use_the_api(client, library, make_wav):

@@ -32,6 +32,10 @@ angry/clip2.mp3,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.
 
 Only `file`, `transcript`, `delivery` and `speaker` must be filled in; the other columns are optional and are not saved. `delivery` is the mood (`neutral` is imported as `normal`), and `transcript` must be the exact words spoken. Files saved by Excel work, columns can be in any order, and common alternative headings such as filename, name, mood and text are understood. Rows with problems are listed and the rest are added. Fix them and add the folder again: clips already in the library are skipped.
 
+## Train on part of a library
+
+Add as many recordings as you like, then enter a number under **How many recordings?** on the Train page, or use `--limit 200`, to train on only the first ones. First means the order they were added, which for a folder is the order of the CSV rows. The page shows which moods that includes: a voice can only learn moods it was trained on.
+
 ## Train on RunPod
 
 Cloud training goes through [cloud-gpu-controller](https://github.com/kevinwolrath/cloud-gpu-controller), a separate program on this computer. It holds the RunPod keys and controls budgets, deadlines, its watchdog and deleting the rented computer. This app only holds a token for the `funny-voice` project, and never contacts RunPod itself.
@@ -43,6 +47,8 @@ cgc admin token-create --config admin-config.json --name funny-voice-app --proje
 ```
 
 The controller refuses real jobs until its owner completes the live approval steps in its own documentation. The watchdog, supervisor and `cgc serve` must be running during a job. The job is always named `funny-voice-train`.
+
+**Start and stop.** If the controller is checked out beside this project, with its deployment in `local/funny-voice` and its watchdog in `local/funny-voice-watchdog`, the Train page has **Start cloud training** and **Stop cloud training** buttons. Start asks the owner to confirm the conditions of the controller's same-computer watchdog exception, records that in `live-approval.json` for 12 hours, starts the three programs and runs the controller's live safety check. If the check fails, they are stopped again. Under that exception a run may cost at most US$1, whatever budget is entered. The programs keep running if the website closes, so the safeguards survive it. Stop refuses while a rented computer may still exist. Use `CLOUD_GPU_CONTROLLER` in `.env` if the checkout is somewhere else.
 
 **Each run.** The app shows what will be uploaded, the computer's price and the worst-case cost, and an adult must approve. The most a run may spend starts at US$2, and you can change it for each run on the Train page or with `--budget`. The controller's own limits always apply as well: raise its project and global budgets too if you want to spend more than they allow. The recordings, their words and their moods are uploaded; speaker names are not. The finished voice is downloaded, and speech is always generated on your own computer.
 

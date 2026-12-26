@@ -23,9 +23,10 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote, urlsplit
 
 from .backends import SynthesisRequest, TrainingJob, TrainingResult, VoiceBackend
+from .cloud_control import MAX_JOB_USD, CloudControl
 from .config import setting
 from .engines import SpeechT5Backend, read_result
-from .errors import BackendError, BackendUnavailable
+from .errors import BackendError, BackendUnavailable, ConflictError
 
 DEFAULT_SERVER = "http://127.0.0.1:8785"
 PROJECT, JOB_NAME = "funny-voice", "funny-voice-train"
@@ -83,8 +84,31 @@ class CloudBackend(VoiceBackend):
     name = SpeechT5Backend.name  # Voices trained here are ordinary SpeechT5 voices, spoken locally.
     devices = ("runpod",)
 
-    def __init__(self, poll_seconds: float = 3.0):
-        self._poll = poll_seconds
+    def __init__(self, poll_seconds: float = 3.0, control: CloudControl | None = None):
+        self._poll, self.control = poll_seconds, control
+
+    def start_controller(self) -> None:
+        """Start the GPU controller and run its safety check. Rents nothing."""
+        self.control.approve(JOB_NAME)
+
+        def safety_check():
+            plan = self.quote(float(MAX_JOB_USD), 60_000_000)
+            inputs = [{"path": "bundle.zip", "sha256": "0" * 64, "size_bytes": 60_000_000}]
+            self.control.preflight(job_spec(plan["gpu"], MAX_JOB_USD, inputs))
+
+        self.control.start(safety_check)
+
+    def stop_controller(self) -> None:
+        try:
+            jobs = self._json("GET", "/v1/jobs")["jobs"]
+        except BackendUnavailable as error:
+            raise BackendUnavailable(
+                "The GPU controller is not answering, so it is not certain that every rented computer is gone."
+                " Press Start, then Stop again."
+            ) from error
+        if any(job["state"] not in _ENDED for job in jobs):
+            raise ConflictError("A rented computer is still in use or being deleted. Try again in a few minutes.")
+        self.control.stop()
 
     def check_ready(self) -> None:
         """Check settings only: the website asks this every second."""
@@ -102,6 +126,8 @@ class CloudBackend(VoiceBackend):
     def quote(self, budget: float, upload_bytes: int) -> dict:
         """The cheapest suitable computer and the controller's worst-case cost for it."""
         self.check_ready()
+        if self.control:  # The owner's approval on the website allows no more than this for one run.
+            budget = min(budget, float(MAX_JOB_USD))
         inputs = [{"path": "bundle.zip", "sha256": "0" * 64, "size_bytes": upload_bytes}]
         offers, problem = [], None
         for gpu in GPUS:

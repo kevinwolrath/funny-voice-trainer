@@ -65,6 +65,8 @@ clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pr
     <label for="train-speaker">Whose voice?</label>
     <select id="train-speaker"></select>
     <p id="train-summary" class="hint"></p>
+    <label for="limit">How many recordings? <small>The first ones you added. Leave empty to use them all.</small></label>
+    <input id="limit" type="number" min="1" step="1" placeholder="All">
     <fieldset>
       <legend>Where should it train?</legend>
       <label class="choice"><input type="radio" name="device" value="local" checked>
@@ -72,6 +74,11 @@ clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pr
       <label class="choice"><input type="radio" name="device" value="runpod">
         <span><b>RunPod</b><small>Rents a faster computer online. Costs money and uploads these recordings.</small><small class="problem" id="problem-runpod"></small></span></label>
     </fieldset>
+    <div id="cloud-switch" class="row" hidden>
+      <span id="cloud-status"></span>
+      <button type="button" class="quiet" id="cloud-start">Start cloud training</button>
+      <button type="button" class="quiet" id="cloud-stop">Stop cloud training</button>
+    </div>
     <div id="budget-row" hidden>
       <label for="budget">Most it may spend (US$)</label>
       <input id="budget" type="number" min="0.1" step="0.1">
@@ -104,6 +111,15 @@ clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pr
   <p class="hint">These clips imitate a real person. Use them for fun, never to trick anyone.</p>
 </section>
 </main>
+<dialog id="cloud-start-dialog" aria-labelledby="cloud-start-title">
+  <form method="dialog">
+    <h2 id="cloud-start-title">Start cloud training?</h2>
+    <p>This starts the GPU controller and its safeguards on this computer. It rents and uploads nothing: you approve each run separately. Limits: US$1 per run, US$2 in total.</p>
+    <label class="check"><input type="checkbox" id="cloud-prepaid"> <span>My RunPod balance is prepaid and auto-pay is off.</span></label>
+    <label class="check"><input type="checkbox" id="cloud-watchdog"> <span>I accept that the watchdog runs on this computer, which must stay awake and online during a run. If every safeguard failed, up to US$15 of my balance could be spent.</span></label>
+    <div class="row"><button value="cancel" class="quiet">Cancel</button><button value="ok" class="main" id="cloud-start-ok" disabled>Start</button></div>
+  </form>
+</dialog>
 <dialog id="cloud-dialog" aria-labelledby="cloud-title">
   <form method="dialog">
     <h2 id="cloud-title">Ask a parent before renting a computer</h2>

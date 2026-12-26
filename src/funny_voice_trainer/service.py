@@ -30,17 +30,18 @@ class VoiceService:
         budget: float | None = None,
         approved: bool = False,
         steps: int | None = None,
+        limit: int | None = None,
         progress: Callable[[str], None] = lambda message: None,
     ) -> Model:
-        """Train on all of a speaker's recordings and save a new model version.
+        """Train on a speaker's recordings, or only the first ``limit``, and save a new model version.
 
         ``approved`` must only be true when a person has agreed to this particular
         cloud run: it uploads the speaker's recordings and spends up to ``budget``.
         """
         profile, backend, budget = self.check_training(
-            speaker, device=device, budget=budget, approved=approved, steps=steps
+            speaker, device=device, budget=budget, approved=approved, steps=steps, limit=limit
         )
-        dataset = self.library.export_dataset([speaker])
+        dataset = self.library.export_dataset([speaker], limit)
         try:
             with self.library.workspace() as work:
                 output = work / "model"
@@ -74,6 +75,7 @@ class VoiceService:
         budget: float | None = None,
         approved: bool = False,
         steps: int | None = None,
+        limit: int | None = None,
     ) -> tuple[Speaker, VoiceBackend, float | None]:
         """Raise if training could not start. Has no side effects."""
         profile = self.library.get_speaker(speaker)
@@ -85,7 +87,7 @@ class VoiceService:
                 f"This would upload {profile.name}'s recordings and dialogue to a rented RunPod computer and spend up"
                 f" to US${budget:.2f}. Nothing was uploaded or spent. Approve this run explicitly to continue."
             )
-        self.library.training_recordings([speaker])
+        self.library.training_recordings([speaker], limit)
         return profile, self._backend_for(device), budget
 
     def device_problem(self, device: str) -> str | None:
@@ -96,11 +98,11 @@ class VoiceService:
             return str(error)
         return None
 
-    def cloud_plan(self, speaker: str, budget: float | None = None) -> dict:
+    def cloud_plan(self, speaker: str, budget: float | None = None, limit: int | None = None) -> dict:
         """What an approved cloud run would upload and spend, for the user to review."""
         profile = self.library.get_speaker(speaker)
         budget = self._check_device("runpod", budget)
-        recordings = self.library.training_recordings([speaker])
+        recordings = self.library.training_recordings([speaker], limit)
         backend = self._backend_for("runpod")
         size = sum(self.library.audio_path(recording).stat().st_size for recording in recordings)
         return {

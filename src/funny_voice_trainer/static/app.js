@@ -102,6 +102,9 @@ function options(select, items) {
 const seconds = (n) => (n >= 90 ? `${(n / 60).toFixed(1)} minutes` : `${n.toFixed(0)} ${n.toFixed(0) === "1" ? "second" : "seconds"}`);
 const clips = (n) => `${n} ${n === 1 ? "clip" : "clips"}`;
 
+const expanded = new Set();
+const drawLibrary = () => $("library").replaceChildren(...state.speakers.map(speakerCard));
+
 function speakerCard(s) {
   const used = Object.entries(s.moods).filter(([, m]) => m.count).map(([mood, m]) => `${mood} ${m.count}`);
   const missing = Object.entries(s.moods).filter(([, m]) => !m.count).map(([mood]) => mood);
@@ -122,7 +125,9 @@ function speakerCard(s) {
         await refresh();
       }) })));
   }
-  card.append(el("ul", { className: "clips" }, ...s.recordings.map((r) => el("li", {},
+  // Thousands of rows would make the page crawl, so long lists open on request.
+  const shown = expanded.has(s.id) ? s.recordings : s.recordings.slice(0, 50);
+  card.append(el("ul", { className: "clips" }, ...shown.map((r) => el("li", {},
     el("p", {}, el("b", { textContent: r.mood }), ` ${r.text}`),
     el("button", { className: "quiet", textContent: "Play", ariaLabel: `Play ${r.text}`, onclick: () => {
       playing?.pause();
@@ -135,6 +140,12 @@ function speakerCard(s) {
         await refresh();
       });
     } })))));
+  if (shown.length < s.recordings.length) {
+    card.append(el("button", { className: "quiet", textContent: `Show all ${clips(s.count)}`, onclick: () => {
+      expanded.add(s.id);
+      drawLibrary();
+    } }));
+  }
   return card;
 }
 
@@ -168,14 +179,18 @@ function drawSpeak() {
   moodChips($("speak-moods"), "speak-mood", model.moods);
 }
 
+const trainLimit = () => ($("limit").value ? Number($("limit").value) : null);
+
 function drawTrain() {
   options($("train-speaker"), state.speakers.map((s) => [s.name, s.name]));
   const s = state.speakers.find((x) => x.name === $("train-speaker").value);
   let summary = "Record some clips first.";
   if (s) {
-    const moods = Object.entries(s.moods).filter(([, m]) => m.count).map(([mood]) => mood);
-    summary = `${clips(s.count)}, ${seconds(s.duration)}${moods.length ? `: ${moods.join(", ")}` : ""}.`;
-    if (s.duration < 180) summary += " It can train now, but three minutes or more, with several clips per mood, will sound much better.";
+    const used = s.recordings.slice(0, trainLimit() ?? s.count);
+    const moods = [...new Set(used.map((r) => r.mood))].sort();
+    const duration = used.reduce((total, r) => total + r.duration, 0);
+    summary = `${used.length < s.count ? `The first ${used.length} of ` : ""}${clips(s.count)}, ${seconds(duration)}${moods.length ? `: ${moods.join(", ")}` : ""}.`;
+    if (duration < 180) summary += " It can train now, but three minutes or more, with several clips per mood, will sound much better.";
   }
   $("train-summary").textContent = summary;
   for (const device of ["local", "runpod"]) {
@@ -183,6 +198,10 @@ function drawTrain() {
   }
   const device = document.querySelector("[name=device]:checked").value;
   $("budget-row").hidden = device !== "runpod";
+  $("cloud-switch").hidden = device !== "runpod" || !state.cloud.can_start;
+  $("cloud-status").textContent = state.cloud.running ? "Cloud training is on." : "Cloud training is off.";
+  $("cloud-start").hidden = state.cloud.running;
+  $("cloud-stop").hidden = !state.cloud.running;
   $("budget").max = state.max_budget ?? "";
   if (!$("budget").value) $("budget").value = Math.min(state.default_budget, state.max_budget ?? Infinity);
   const job = state.job;
@@ -211,7 +230,7 @@ async function refresh() {
   state = await api("/api/state");
   $("names").replaceChildren(...state.speakers.map((s) => el("option", { value: s.name })));
   moodChips($("record-moods"), "mood", state.moods);
-  $("library").replaceChildren(...state.speakers.map(speakerCard));
+  drawLibrary();
   drawTrain();
   drawSpeak();
 }
@@ -220,7 +239,9 @@ async function watchJob() {
   try {
     const running = state.job.status === "running";
     if (running) {
-      await refresh();
+      state = await api("/api/state");
+      drawTrain();
+      if (state.job.status !== "running") await refresh();
       if (state.job.status === "done") notice(`${state.job.speaker}'s voice is ready. Open Speak to try it.`);
       if (state.job.status === "failed") notice(state.job.error, true);
     }
@@ -385,6 +406,7 @@ $("import-form").onsubmit = (event) => {
 // Training
 
 $("train-speaker").onchange = drawTrain;
+$("limit").oninput = drawTrain;
 document.querySelectorAll("[name=device]").forEach((radio) => { radio.onchange = drawTrain; });
 
 function approveCloud(plan) {
@@ -398,18 +420,40 @@ function approveCloud(plan) {
   $("cloud-details").replaceChildren(...details.map((textContent) => el("li", { textContent })));
   $("cloud-agree").checked = false;
   $("cloud-ok").disabled = true;
-  const dialog = $("cloud-dialog");
+  return ask($("cloud-dialog"));
+}
+
+function ask(dialog) {
   dialog.returnValue = "";
   dialog.showModal();
   return new Promise((resolve) => { dialog.onclose = () => resolve(dialog.returnValue === "ok"); });
 }
+
+const confirmations = [$("cloud-prepaid"), $("cloud-watchdog")];
+confirmations.forEach((box) => { box.onchange = () => { $("cloud-start-ok").disabled = !confirmations.every((b) => b.checked); }; });
+
+$("cloud-start").onclick = () => attempt($("cloud-start"), async () => {
+  confirmations.forEach((box) => { box.checked = false; });
+  $("cloud-start-ok").disabled = true;
+  if (!(await ask($("cloud-start-dialog")))) return;
+  notice("Starting, then running the safety check. This can take a minute or two...");
+  await api("/api/cloud/start", { json: { prepaid_without_auto_pay: true, accept_watchdog_on_this_computer: true } });
+  await refresh();
+  notice("Cloud training is on. Nothing is rented until you approve a run.");
+});
+
+$("cloud-stop").onclick = () => attempt($("cloud-stop"), async () => {
+  await api("/api/cloud/stop", { method: "POST" });
+  await refresh();
+  notice("Cloud training is off.");
+});
 $("cloud-agree").onchange = () => { $("cloud-ok").disabled = !$("cloud-agree").checked; };
 
 $("train-form").onsubmit = (event) => {
   event.preventDefault();
   attempt($("start-training"), async () => {
     const device = document.querySelector("[name=device]:checked").value;
-    const request = { speaker: $("train-speaker").value, device };
+    const request = { speaker: $("train-speaker").value, device, limit: trainLimit() };
     if (device === "runpod") {
       request.budget = Number($("budget").value);
       if (!(await approveCloud(await api("/api/cloud-plan", { json: request })))) return;

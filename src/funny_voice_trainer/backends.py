@@ -63,6 +63,7 @@ class VoiceBackend(ABC):
 def default_backends() -> list[VoiceBackend]:
     """Installed engines in order of preference; empty without the ``speech`` extra."""
     from .cloud import CloudBackend
+    from .cloud_control import CloudControl
     from .engines import SpeechT5Backend, speech_installed
 
-    return [SpeechT5Backend(), CloudBackend()] if speech_installed() else []
+    return [SpeechT5Backend(), CloudBackend(control=CloudControl.find())] if speech_installed() else []
