@@ -120,6 +120,37 @@ def test_train_then_speak(client, backend, make_wav):
     assert wrong.status_code == 422
 
 
+def test_delete_one_version_of_a_voice(client, library, make_wav):
+    """Owner request 2026-12-26: remove a bad voice without losing the speaker."""
+    add(client, make_wav())
+    for _ in range(2):
+        client.post("/api/train", json={"speaker": "Uncle Bob"})
+        assert wait(client)["status"] == "done"
+    first, second = library.list_models("Uncle Bob")
+    assert client.post("/api/models/delete", json={"speaker": "Uncle Bob", "version": 9}).status_code == 404
+    assert client.post("/api/models/delete", json={"speaker": "Uncle Bob", "version": 1}).status_code == 200
+    assert library.list_models("Uncle Bob") == [second]
+    assert second.path.is_dir() and not first.path.exists()
+    assert len(library.list_recordings("Uncle Bob")) == 1
+
+
+def test_a_voice_in_use_is_kept_whole(client, library, make_wav, monkeypatch):
+    add(client, make_wav())
+    client.post("/api/train", json={"speaker": "Uncle Bob"})
+    wait(client)
+    (model,) = library.list_models()
+    files = sorted(model.path.rglob("*"))
+
+    def locked(*args):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("funny_voice_trainer.library.os.replace", locked)
+        response = client.post("/api/models/delete", json={"speaker": "Uncle Bob", "version": 1})
+    assert response.status_code == 409 and "Restart" in response.json()["error"]
+    assert library.list_models() == [model] and sorted(model.path.rglob("*")) == files
+
+
 def test_failed_training_is_reported(client, backend, make_wav):
     add(client, make_wav())
     backend.fail = True

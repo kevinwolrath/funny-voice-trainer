@@ -439,6 +439,23 @@ class VoiceLibrary:
             for row in rows
         ]
 
+    def delete_model(self, speaker: str, version: int) -> None:
+        """Delete one trained version. Recordings, other versions and generated speech stay."""
+        with self._write() as db, self.workspace() as work:
+            profile = self._require_speaker(db, speaker)
+            row = db.execute(
+                "SELECT id FROM models WHERE speaker_id = ? AND version = ?", (profile.id, version)
+            ).fetchone()
+            if not row:
+                raise NotFound(f"{profile.name} has no model version {version}.")
+            db.execute("DELETE FROM models WHERE id = ?", (row["id"],))
+            path = self._inside("models", row["id"])
+            if path.exists():
+                try:
+                    os.replace(path, work / "model")  # All or nothing, unlike deleting file by file.
+                except OSError as error:
+                    raise ConflictError("This voice is in use. Restart the app, then delete it again.") from error
+
     # Files and transactions
 
     @contextmanager

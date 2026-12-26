@@ -98,7 +98,7 @@ def test_exit_codes_distinguish_failures(run, make_wav, tmp_path, capsys):
     assert "Traceback" not in err and "error:" in err
 
 
-def test_train_and_speak_reach_the_shared_backend(run, make_wav, tmp_path):
+def test_train_and_speak_reach_the_shared_backend(run, library, make_wav, tmp_path):
     backend = RecordingBackend()
     output = tmp_path / "funny.wav"
     run("add", "--speaker", "Kevin", "--mood", "sarcastic", "--file", make_wav(), "--text", "Hi")
@@ -107,6 +107,10 @@ def test_train_and_speak_reach_the_shared_backend(run, make_wav, tmp_path):
     assert backend.requests[0].text == "I pooped my pants!"
     with wave.open(str(output)) as wav:
         assert wav.getnframes() > 0
+    assert run("delete-model", "--speaker", "Kevin", "--version", 1) == 2
+    assert len(library.list_models("Kevin")) == 1
+    assert run("delete-model", "--speaker", "Kevin", "--version", 1, "--yes") == 0
+    assert library.list_models("Kevin") == []
 
 
 def test_manage_library_from_cli(run, library, make_wav, capsys):

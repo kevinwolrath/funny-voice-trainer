@@ -80,5 +80,9 @@ async function open(args, permissions) {
     await page.click(`#tab-${tab}`);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${tab} overflows`);
   }
+  await page.click("#tab-speak");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.click("#delete-version");
+  await page.waitForSelector("#no-voices:not([hidden])");
   await browser.close();
 })().catch((error) => { console.error(error); process.exit(1); });

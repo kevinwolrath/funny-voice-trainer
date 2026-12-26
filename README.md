@@ -97,7 +97,7 @@ Only record people who agree, with a parent's permission for children. The app r
 
 Recordings, words, voices and generated speech are stored in `data`, which Git ignores. **Deleting this folder deletes `data` too, so back it up first.** Avoid `git clean -x`, which also deletes it. To store it elsewhere, set `FUNNY_VOICE_DATA_ROOT` in `.env`.
 
-Deleting a recording does not change voices already trained on it. Deleting a speaker removes their recordings, voices and speech. The experimental engines also keep a log of their last run in `engines/<name>/.venv/worker.log`, which can include words you asked them to say; it is replaced on the next start. The website only accepts connections from this computer.
+To delete one trained version of a voice, choose it under **Voice version** on the Speak page and press **Delete this version**, or run `delete-model --speaker NAME --version 2 --yes`. Deleting a recording does not change voices already trained on it. Deleting a speaker removes their recordings, voices and speech. The experimental engines also keep a log of their last run in `engines/<name>/.venv/worker.log`, which can include words you asked them to say; it is replaced on the next start. The website only accepts connections from this computer.
 
 ## Command line
 

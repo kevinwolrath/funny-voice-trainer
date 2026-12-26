@@ -113,6 +113,10 @@ class TrainRequest(SpeakerRequest):
     engine: str | None = None
 
 
+class ModelRequest(SpeakerRequest):
+    version: int
+
+
 class CloudStartRequest(BaseModel):
     prepaid_without_auto_pay: bool = False
     accept_watchdog_on_this_computer: bool = False
@@ -280,6 +284,11 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
     @app.post("/api/speakers/delete")
     def delete(body: SpeakerRequest):
         library.delete_speaker(body.speaker)
+        return {}
+
+    @app.post("/api/models/delete")
+    def delete_model(body: ModelRequest):
+        library.delete_model(body.speaker, body.version)
         return {}
 
     @app.post("/api/speakers/export")

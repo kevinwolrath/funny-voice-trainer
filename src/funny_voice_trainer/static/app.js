@@ -201,6 +201,17 @@ function drawSpeak() {
   drawTags(model);
 }
 
+$("delete-version").onclick = (e) => {
+  const speaker = $("speak-speaker").value;
+  const version = Number($("speak-version").value);
+  const label = $("speak-version").selectedOptions[0].textContent;
+  if (confirm(`Delete this version of ${speaker}'s voice? This can't be undone.\n\n${label}\n\nRecordings and other versions are kept.`)) attempt(e.target, async () => {
+    await api("/api/models/delete", { json: { speaker, version } });
+    await refresh();
+    notice(`Version ${version} of ${speaker}'s voice was deleted.`);
+  });
+};
+
 const picked = new Set(); // IDs of ticked recordings.
 let pickerShows = "";
 

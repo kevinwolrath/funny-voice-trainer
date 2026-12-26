@@ -86,6 +86,9 @@ def build_parser() -> argparse.ArgumentParser:
     rename.add_argument("--to", required=True, help="new name")
     delete = command("delete-recording", "delete one recording", speaker=False)
     delete.add_argument("--id", required=True, help="recording ID shown by list --speaker")
+    model = command("delete-model", "delete one trained version of a voice")
+    model.add_argument("--version", type=int, required=True, help="version to delete")
+    model.add_argument("--yes", action="store_true", help="confirm permanent deletion")
     remove = command("delete-speaker", "delete a speaker and all their recordings, models and speech")
     remove.add_argument("--yes", action="store_true", help="confirm permanent deletion")
     return parser
@@ -169,6 +172,12 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
     elif args.command == "delete-recording":
         library.delete_recording(args.id)
         print("Recording deleted. Models already trained on it are unchanged.")
+    elif args.command == "delete-model":
+        speaker = library.get_speaker(args.speaker)
+        if not args.yes:
+            raise InvalidInput(f"This permanently deletes version {args.version} of {speaker.name}'s voice. Add --yes to confirm.")
+        library.delete_model(args.speaker, args.version)
+        print(f"Deleted version {args.version} of {speaker.name}'s voice.")
     elif args.command == "delete-speaker":
         speaker = library.get_speaker(args.speaker)
         if not args.yes:
