@@ -52,6 +52,10 @@ angry/clip2.mp3,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.
 
 Only `file`, `transcript`, `delivery` and `speaker` must be filled in; the other columns are optional and are not saved. `delivery` is the mood (`neutral` is imported as `normal`), and `transcript` must be the exact words spoken. Files saved by Excel work, columns can be in any order, and common alternative headings such as filename, name, mood and text are understood. Rows with problems are listed and the rest are added. Fix them and add the folder again: clips already in the library are skipped.
 
+**The files are linked, not copied:** keep them where they are, because playing and training use the originals. The app never changes or deletes them. Clips recorded on the website or chosen one at a time have no such folder, so those are saved in `data`.
+
+Clips copied into the app by an earlier version can be switched over with **Change to linking** on the Record page, or `python voice.py link --folder "C:\clips"`. It deletes the app's copy only where it finds an identical original. Use it again if you move the originals.
+
 ## Train on part of a library
 
 Add as many recordings as you like, then choose **A range** or **Pick them** under **Which recordings?** on the Train page. On the command line, use `--range 1-200`. Clips are numbered in the order they were added, which for a folder is the order of the CSV rows; deleting a clip renumbers the ones after it. The page shows which moods your choice includes: a voice can only learn moods it was trained on.
@@ -95,7 +99,7 @@ The controller deletes the rented computer when training finishes, fails or is s
 
 Only record people who agree, with a parent's permission for children. The app reminds you when this has not been noted for a speaker. Generated speech imitates a real person, so never use it to deceive anyone.
 
-Recordings, words, voices and generated speech are stored in `data`, which Git ignores. **Deleting this folder deletes `data` too, so back it up first.** Avoid `git clean -x`, which also deletes it. To store it elsewhere, set `FUNNY_VOICE_DATA_ROOT` in `.env`.
+Recordings, words, voices and generated speech are stored in `data`, which Git ignores. Linked clips stay in your own folder, so back that up too. Training makes a temporary copy of the clips and deletes it when it ends. **Deleting this folder deletes `data` too, so back it up first.** Avoid `git clean -x`, which also deletes it. To store it elsewhere, set `FUNNY_VOICE_DATA_ROOT` in `.env`.
 
 To delete one trained version of a voice, choose it under **Voice version** on the Speak page and press **Delete this version**, or run `delete-model --speaker NAME --version 2 --yes`. Deleting a recording does not change voices already trained on it. Deleting a speaker removes their recordings, voices and speech. The experimental engines also keep a log of their last run in `engines/<name>/.venv/worker.log`, which can include words you asked them to say; it is replaced on the next start. The website only accepts connections from this computer.
 
@@ -104,6 +108,7 @@ To delete one trained version of a voice, choose it under **Voice version** on t
 ```
 python voice.py add --speaker "Kevin" --mood angry --file recording.wav --text "Clean your bedroom!" --consent
 python voice.py import --folder clips
+python voice.py link --folder clips
 python voice.py list
 python voice.py train --speaker "Kevin" --device local
 python voice.py train --speaker "Kevin" --device runpod --budget 2 --approve-cloud

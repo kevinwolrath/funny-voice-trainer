@@ -50,12 +50,23 @@
 clip1.wav,2.4,Clean your bedroom!,angry,script,low pitch,none,Kevin,0.95
 clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pre>
       <p class="hint">Only file, transcript, delivery and speaker must be filled in. The other columns are not saved.</p>
+      <p class="hint">The files are linked, not copied, so keep them where they are. The app never changes or deletes them.</p>
       <label for="folder">Folder</label>
-      <input type="file" id="folder" webkitdirectory multiple required>
-      <p id="folder-summary" class="hint"></p>
+      <div class="pick"><input id="folder" autocomplete="off" placeholder="C:\clips" required> <button type="button" class="quiet" data-browse="folder">Browse...</button></div>
       <label class="check"><input type="checkbox" id="import-consent"> <span>Everyone in these recordings agrees, and so does a parent for each child.</span></label>
       <button type="submit" class="main" id="import">Add the folder</button>
       <div id="import-result" role="status"></div>
+    </form>
+  </details>
+  <details id="linking">
+    <summary>Change to linking</summary>
+    <form id="link-form">
+      <p id="link-summary" class="hint"></p>
+      <p class="hint">Choose the folder that holds the original files; subfolders are included. Where an original is exactly the same as the app's copy, the app uses the original and deletes its own copy. If you ever move your originals, choose their new folder here.</p>
+      <label for="link-folder">Folder with the originals</label>
+      <div class="pick"><input id="link-folder" autocomplete="off" placeholder="C:\clips" required> <button type="button" class="quiet" data-browse="link-folder">Browse...</button></div>
+      <button type="submit" class="main" id="link">Change to linking</button>
+      <div id="link-result" role="status"></div>
     </form>
   </details>
   <div id="library"></div>

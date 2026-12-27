@@ -43,12 +43,15 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--text", required=True, help="the exact words spoken")
     add.add_argument("--consent", action="store_true", help="confirm the speaker, and a parent for a minor, agrees")
 
-    bulk = command("import", "add a whole folder of recordings listed in a CSV file", speaker=False)
+    bulk = command("import", "link a whole folder of recordings listed in a CSV file", speaker=False)
     bulk.add_argument("--folder", required=True, help="folder holding the audio files and one CSV")
     bulk.add_argument("--csv", help="which CSV to use, if the folder has several or it is elsewhere")
     bulk.add_argument("--speaker", help="used where the CSV gives no speaker")
     bulk.add_argument("--mood", help="used where the CSV gives no mood")
     bulk.add_argument("--consent", action="store_true", help="confirm every speaker, and a parent for a minor, agrees")
+
+    link = command("link", "use the originals in a folder instead of the library's copies of them", speaker=False)
+    link.add_argument("--folder", required=True, help="where the originals are; subfolders are included")
 
     listing = command("list", "show speakers, samples per mood and models", speaker=False)
     listing.add_argument("--speaker", help="show only this speaker, with each recording")
@@ -133,6 +136,9 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
             print(f"  line {problem.row}, {problem.file or '(no file)'}: {problem.reason}", file=sys.stderr)
         if report.problems:
             raise InvalidInput(f"{len(report.problems)} rows were not imported. Fix them and import again.")
+    elif args.command == "link":
+        report = library.link_recordings(args.folder)
+        print(f"Linked {report.linked} recordings; {report.copies_left} are still copies.")
     elif args.command == "list":
         _list(args, library)
     elif args.command == "train":

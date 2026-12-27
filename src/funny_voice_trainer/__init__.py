@@ -16,6 +16,7 @@ from .importer import ImportReport, RowProblem, import_folder
 from .library import (
     DEFAULT_MOODS,
     Dataset,
+    LinkReport,
     Model,
     MoodStats,
     Recording,
@@ -35,6 +36,7 @@ __all__ = [
     "Dataset",
     "ImportReport",
     "InvalidInput",
+    "LinkReport",
     "Model",
     "MoodStats",
     "NotFound",

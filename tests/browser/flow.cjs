@@ -1,7 +1,7 @@
-// Usage: node flow.cjs URL WAV SCREENSHOT_DIR CSV_FOLDER. Run by tests/test_web.py.
+// Usage: node flow.cjs URL WAV SCREENSHOT_DIR CSV_FOLDER ORIGINALS_FOLDER. Run by tests/test_web.py.
 const { chromium } = require("playwright");
 const assert = require("node:assert");
-const [url, wav, shots, folder] = process.argv.slice(2);
+const [url, wav, shots, folder, originals] = process.argv.slice(2);
 
 async function open(args, permissions) {
   const browser = await chromium.launch({ args });
@@ -50,8 +50,7 @@ async function open(args, permissions) {
   await zoe.getByText("Beep boop").waitFor();
 
   await page.click("#bulk summary");
-  await page.setInputFiles("#folder", folder);
-  await page.getByText("Found 2 audio files and 1 CSV.").waitFor();
+  await page.fill("#folder", folder);
   await page.click("#import");
   await page.getByText("Added 2 clips.").waitFor();
   await page.getByText("Line 4, lost.wav: This file is not in the folder.").waitFor();
@@ -62,6 +61,13 @@ async function open(args, permissions) {
   await zoe.getByText("Beep boop").waitFor({ state: "hidden" });
   await zoe.locator("summary").click();
   await page.screenshot({ path: `${shots}/library.png`, fullPage: true });
+  await page.click("#linking summary");
+  await page.getByText("Copied into the app: 3 clips. Linked: 2 clips.").waitFor();
+  await page.fill("#link-folder", originals);
+  await page.click("#link");
+  await page.getByText("Linked 1 clip. No original was found there for 2 clips, so the app kept its own.").waitFor();
+  await page.getByText("Copied into the app: 2 clips. Linked: 3 clips.").waitFor();
+  await page.locator("#linking").screenshot({ path: `${shots}/linking.png` });
   await page.locator("#bulk").screenshot({ path: `${shots}/import.png` });
 
   await page.click("#tab-train");

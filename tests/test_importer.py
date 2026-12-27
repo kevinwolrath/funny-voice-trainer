@@ -1,10 +1,11 @@
 """REQ-17 and owner follow-up: import a folder described by a CSV."""
 
 import json
+import sqlite3
 
 import pytest
 
-from funny_voice_trainer import InvalidInput, NotFound, import_folder
+from funny_voice_trainer import InvalidInput, LinkReport, NotFound, VoiceLibrary, import_folder
 from funny_voice_trainer.cli import main
 
 
@@ -148,14 +149,107 @@ def test_web_import(library, folder):
     from funny_voice_trainer.web import create_app
 
     write(folder, GOOD)
-    paths = [p.relative_to(folder).as_posix() for p in sorted(folder.rglob("*")) if p.is_file()]
-
-    def send(names):
-        files = [("files", ("x", (folder / p).read_bytes())) for p in paths]
-        return client.post("/api/import", data={"paths": json.dumps(names), "consent": "true"}, files=files)
-
     with TestClient(create_app(library, []), base_url="http://localhost") as client:
-        assert send(["../../evil.wav", *paths[1:]]).status_code == 422
-        assert library.list_speakers() == []
-        assert send(paths).json() == {"added": 3, "already_present": 0, "problems": []}
+        assert client.post("/api/import", json={"folder": "clips"}).status_code == 422
+        assert client.post("/api/import", json={"folder": ""}).status_code == 422
+        report = client.post("/api/import", json={"folder": f'"{folder}"', "consent": True}).json()
+        assert report == {"added": 3, "already_present": 0, "problems": []}
+        recording = library.list_recordings("Uncle Bob")[0]
+        assert client.get(f"/api/recordings/{recording.id}/audio").content == (folder / "b.wav").read_bytes()
+        assert client.post("/api/link", json={"folder": str(folder)}).json() == {"linked": 0, "copies_left": 0}
     assert {s.name for s in library.list_speakers()} == {"Kevin", "Uncle Bob"}
+
+
+# Linking: owner request 2026-12-27
+
+
+def copies(library):
+    return list((library.root / "recordings").rglob("*.wav"))
+
+
+def test_importing_links_and_never_touches_the_originals(library, folder):
+    write(folder, GOOD)
+    before = {p: p.read_bytes() for p in folder.rglob("*.wav")}
+    added = import_folder(library, folder).added
+    assert copies(library) == [] and library.audio_path(added[0]) == (folder / "a.wav").resolve()
+    dataset = library.export_dataset()
+    assert len(list((dataset.path / "audio").iterdir())) == 3
+    library.delete_recording(added[0].id)
+    library.delete_speaker("Uncle Bob")
+    library.delete_speaker("Kevin")
+    assert {p: p.read_bytes() for p in folder.rglob("*.wav")} == before
+
+
+def test_an_edited_original_is_used_and_not_added_twice(library, folder, make_wav):
+    write(folder, GOOD)
+    import_folder(library, folder)
+    make_wav("clips/a.wav", 777, seconds=2)
+    assert import_folder(library, folder).already_present == 3
+    rows = [json.loads(line) for line in (library.export_dataset().path / "metadata.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert rows[0]["duration"] == pytest.approx(2)
+
+
+def test_a_moved_folder_is_explained_and_can_be_found_again(library, folder, tmp_path):
+    write(folder, GOOD)
+    import_folder(library, folder)
+    folder.rename(tmp_path / "moved")
+    with pytest.raises(InvalidInput, match="a.wav.*Change to linking"):
+        library.export_dataset()
+    assert library.link_recordings(tmp_path / "moved") == LinkReport(3, 0)
+    assert library.export_dataset().count == 3
+
+
+def test_copies_change_to_links_only_where_an_identical_original_exists(library, folder, make_wav):
+    kept = library.add_recording("Kevin", "sad", make_wav("mic.wav", 999), "No original")
+    for name in ("a.wav", "angry ones/c.wav"):
+        library.add_recording("Kevin", "sad", folder / name, name)
+    make_wav("clips/a.wav", 555)  # Edited since: not the same any more.
+    assert library.link_recordings(folder) == LinkReport(1, 2)
+    first, a, c = library.list_recordings("Kevin")
+    assert first == kept and a.source is None and c.source == str((folder / "angry ones/c.wav").resolve())
+    assert sorted(copies(library)) == sorted([library.audio_path(first), library.audio_path(a)])
+    assert library.export_dataset().count == 3
+
+
+def test_the_librarys_own_files_are_never_taken_for_originals(library, folder):
+    recording = library.add_recording("Kevin", "sad", folder / "a.wav", "Hello")
+    library.export_dataset()
+    assert library.link_recordings(library.root) == LinkReport(0, 1)
+    assert library.audio_path(recording).is_file()
+    with pytest.raises(InvalidInput, match="inside the library"):
+        library.add_recording("Steve", "sad", library.audio_path(recording), "Hello", link=True)
+    with pytest.raises(NotFound):
+        library.link_recordings(folder / "nowhere")
+
+
+def test_a_library_from_before_linking_still_opens(library, folder):
+    recording = library.add_recording("Kevin", "sad", folder / "a.wav", "Hello")
+    db = sqlite3.connect(library.root / "voice_library.sqlite3")
+    db.execute("ALTER TABLE recordings DROP COLUMN source")
+    db.execute("PRAGMA user_version = 1")
+    db.close()
+    reopened = VoiceLibrary(library.root)
+    assert reopened.list_recordings() == [recording]
+    assert reopened.link_recordings(folder) == LinkReport(1, 0)
+
+
+def test_cli_link(data_root, library, folder, capsys):
+    library.add_recording("Kevin", "sad", folder / "a.wav", "Hello")
+    assert main(["--data-dir", str(data_root), "link", "--folder", str(folder)]) == 0
+    assert "Linked 1 recordings; 0 are still copies" in capsys.readouterr().out
+
+
+def test_a_linked_file_in_another_format_plays_and_trains(library, tmp_path, make_wav):
+    soundfile = pytest.importorskip("soundfile")
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from funny_voice_trainer.web import create_app
+
+    audio, rate = soundfile.read(make_wav())
+    soundfile.write(tmp_path / "clip.flac", audio, rate)
+    recording = library.add_recording("Kevin", "sad", tmp_path / "clip.flac", "Hello", link=True)
+    with TestClient(create_app(library, []), base_url="http://localhost") as client:
+        assert client.get(f"/api/recordings/{recording.id}/audio").content.startswith(b"RIFF")
+    (wav,) = (library.export_dataset().path / "audio").iterdir()
+    assert wav.read_bytes().startswith(b"RIFF")

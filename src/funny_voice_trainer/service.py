@@ -6,6 +6,7 @@ import shutil
 import uuid
 import wave
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import suppress
 from pathlib import Path
 
 from .audio import inspect_wav, join_wavs
@@ -64,12 +65,11 @@ class VoiceService:
                     backend=backend.name,
                     device=device,
                     moods=[clean_mood(mood) for mood in result.moods],
-                    dataset_id=dataset.id,
                     details=result.details,
                 )
-        except BaseException:
-            self.library.delete_dataset(dataset.id)
-            raise
+        finally:
+            with suppress(OSError):  # A locked file must not lose a finished voice.
+                self.library.delete_dataset(dataset.id)
 
     def check_training(
         self,

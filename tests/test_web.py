@@ -312,7 +312,8 @@ def test_browser_flow(library, backend, make_wav, tmp_path):
 
     import uvicorn
 
-    library.add_recording("Kevin", "sad", make_wav("cli.wav", 250), "Added from Python")
+    (tmp_path / "originals").mkdir()
+    library.add_recording("Kevin", "sad", make_wav("originals/cli.wav", 250), "Added from Python")
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
@@ -334,7 +335,7 @@ def test_browser_flow(library, backend, make_wav, tmp_path):
             time.sleep(0.02)
         script = Path(__file__).parent / "browser" / "flow.cjs"
         result = subprocess.run(
-            ["node", str(script), f"http://localhost:{port}", str(make_wav("upload.wav", 700)), str(tmp_path), str(folder)],
+            ["node", str(script), f"http://localhost:{port}", str(make_wav("upload.wav", 700)), str(tmp_path), str(folder), str(tmp_path / "originals")],
             capture_output=True, text=True, timeout=90,
         )
         assert result.returncode == 0, result.stdout + result.stderr

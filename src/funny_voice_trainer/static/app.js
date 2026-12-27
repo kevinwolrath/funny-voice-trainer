@@ -109,7 +109,12 @@ const clips = (n) => `${n} ${n === 1 ? "clip" : "clips"}`;
 
 const opened = new Set(); // IDs of speakers whose clips are showing.
 const expanded = new Set(); // IDs of speakers showing more than the first 50.
-const drawLibrary = () => $("library").replaceChildren(...state.speakers.map(speakerCard));
+function drawLibrary() {
+  $("library").replaceChildren(...state.speakers.map(speakerCard));
+  const all = state.speakers.flatMap((s) => s.recordings);
+  const linked = all.filter((r) => r.linked).length;
+  $("link-summary").textContent = `Copied into the app: ${clips(all.length - linked)}. Linked: ${clips(linked)}.`;
+}
 
 function speakerCard(s) {
   const used = Object.entries(s.moods).filter(([, m]) => m.count).map(([mood, m]) => `${mood} ${m.count}`);
@@ -467,29 +472,20 @@ $("record-form").onsubmit = (event) => {
 
 // Importing a folder
 
-const isCsv = (file) => /\.csv$/i.test(file.name);
-const usefulFiles = () => [...$("folder").files].filter((file) =>
-  isCsv(file) || /\.(wav|mp3|m4a|flac|ogg|opus|webm|aac|aiff?|wma)$/i.test(file.name));
-
-$("folder").onchange = () => {
-  const files = usefulFiles();
-  const sheets = files.filter(isCsv).length;
-  $("folder-summary").textContent = `Found ${files.length - sheets} audio ${files.length - sheets === 1 ? "file" : "files"} and ${sheets || "no"} CSV.`;
-};
+for (const button of document.querySelectorAll("[data-browse]")) {
+  button.onclick = () => attempt(button, async () => {
+    const { folder } = await api("/api/choose-folder", { method: "POST" });
+    if (folder) $(button.dataset.browse).value = folder;
+  });
+}
 
 $("import-form").onsubmit = (event) => {
   event.preventDefault();
   attempt($("import"), async () => {
-    const files = usefulFiles();
-    const body = new FormData();
-    body.append("consent", $("import-consent").checked);
-    // Paths start with the chosen folder's own name, which the CSV doesn't include.
-    body.append("paths", JSON.stringify(files.map((file) => file.webkitRelativePath.split("/").slice(1).join("/"))));
-    files.forEach((file) => body.append("files", file, file.name));
     $("import-result").textContent = "Adding...";
     let report;
     try {
-      report = await api("/api/import", { method: "POST", body });
+      report = await api("/api/import", { json: { folder: $("folder").value, consent: $("import-consent").checked } });
     } catch (error) {
       $("import-result").textContent = "";
       throw error;
@@ -505,6 +501,21 @@ $("import-form").onsubmit = (event) => {
 };
 
 // Training
+
+$("link-form").onsubmit = (event) => {
+  event.preventDefault();
+  attempt($("link"), async () => {
+    $("link-result").textContent = "Comparing the files...";
+    try {
+      const report = await api("/api/link", { json: { folder: $("link-folder").value } });
+      $("link-result").textContent = `Linked ${clips(report.linked)}.${report.copies_left ? ` No original was found there for ${clips(report.copies_left)}, so the app kept its own.` : ""}`;
+    } catch (error) {
+      $("link-result").textContent = "";
+      throw error;
+    }
+    await refresh();
+  });
+};
 
 $("train-speaker").onchange = drawTrain;
 for (const id of ["range-from", "range-to", "pick-mood"]) $(id).oninput = drawTrain;

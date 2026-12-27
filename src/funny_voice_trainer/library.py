@@ -19,13 +19,13 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .audio import normalise_to_wav
+from .audio import SUFFIXES, normalise_to_wav
 from .config import resolve_data_root
 from .errors import ConflictError, InvalidInput, NotFound
 
 DEFAULT_MOODS = ("normal", "happy", "sad", "angry", "sarcastic", "excited", "scared", "whispering")
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _SCHEMA = """
 CREATE TABLE speakers (
     id TEXT PRIMARY KEY,
@@ -45,6 +45,7 @@ CREATE TABLE recordings (
     sample_rate INTEGER NOT NULL,
     channels INTEGER NOT NULL,
     created_at TEXT NOT NULL,
+    source TEXT,
     UNIQUE (speaker_id, sha256)
 );
 CREATE TABLE datasets (id TEXT PRIMARY KEY, created_at TEXT NOT NULL);
@@ -88,6 +89,14 @@ class Recording:
     sample_rate: int
     channels: int
     created_at: str
+    source: str | None
+    """The original file, if the recording is linked rather than copied into the library."""
+
+
+@dataclass(frozen=True)
+class LinkReport:
+    linked: int
+    copies_left: int
 
 
 @dataclass(frozen=True)
@@ -169,6 +178,9 @@ class VoiceLibrary:
                 for statement in _SCHEMA.split(";"):
                     db.execute(statement)
                 db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+            elif version == 1:
+                db.execute("ALTER TABLE recordings ADD COLUMN source TEXT")
+                db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             elif version != _SCHEMA_VERSION:
                 raise InvalidInput(
                     f"The library in {self.root} uses format {version}; this version supports {_SCHEMA_VERSION}."
@@ -225,15 +237,21 @@ class VoiceLibrary:
     # Recordings
 
     def add_recording(
-        self, speaker: str, mood: str, file: str | Path, text: str, *, consent: bool = False
+        self, speaker: str, mood: str, file: str | Path, text: str, *, consent: bool = False, link: bool = False
     ) -> Recording:
-        """Copy an audio file into the library, creating the speaker if new."""
+        """Add an audio file, creating the speaker if new.
+
+        The file is copied into the library. With ``link``, only its location is saved, so it must stay there.
+        """
         _clean_name(speaker)
         mood = clean_mood(mood)
         text = clean_text(text, "Dialogue text")
         source = Path(file)
         if not source.is_file():
             raise NotFound(f"Audio file not found: {source}")
+        original = str(source.resolve()) if link else None
+        if link and self._is_ours(source):
+            raise InvalidInput("Files inside the library itself cannot be linked.")
         with source.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
 
@@ -248,7 +266,8 @@ class VoiceLibrary:
                     if consent:
                         self._set_consent(db, profile.id)
                     duplicate = db.execute(
-                        "SELECT id, mood FROM recordings WHERE speaker_id = ? AND sha256 = ?", (profile.id, digest)
+                        "SELECT id, mood FROM recordings WHERE speaker_id = ? AND (sha256 = ? OR source = ?)",
+                        (profile.id, digest, original),
                     ).fetchone()
                     if duplicate:
                         raise ConflictError(
@@ -256,15 +275,16 @@ class VoiceLibrary:
                             "Delete that recording first to change its labels."
                         )
                     db.execute(
-                        "INSERT INTO recordings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO recordings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             recording_id, profile.id, mood, text, source.name, digest,
-                            info.duration, info.sample_rate, info.channels, _now(),
+                            info.duration, info.sample_rate, info.channels, _now(), original,
                         ),
                     )
-                    target = self._recording_path(profile.id, recording_id)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(prepared, target)
+                    if not link:
+                        target = self._recording_path(profile.id, recording_id)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(prepared, target)
             except BaseException:
                 if target:
                     target.unlink(missing_ok=True)
@@ -284,18 +304,51 @@ class VoiceLibrary:
             return [_recording(row) for row in rows]
 
     def audio_path(self, recording: Recording) -> Path:
-        return self._recording_path(recording.speaker_id, recording.id)
+        """The library's WAV, or the linked original, which may be missing or in another format."""
+        return Path(recording.source) if recording.source else self._recording_path(recording.speaker_id, recording.id)
+
+    def link_recordings(self, folder: str | Path) -> LinkReport:
+        """Use the identical originals in a folder, and delete the library's copies of them.
+
+        Also finds linked originals again after they were moved. Recordings without an original there stay as they are.
+        """
+        folder = Path(folder).resolve()
+        if not folder.is_dir():
+            raise NotFound(f"Folder not found: {folder}")
+        with self._read() as db:
+            rows = db.execute("SELECT id, speaker_id, sha256, source FROM recordings").fetchall()
+        waiting = {row["sha256"] for row in rows if not row["source"] or not Path(row["source"]).is_file()}
+        originals: dict[str, Path] = {}
+        for path in folder.rglob("*"):
+            if len(originals) == len(waiting):
+                break
+            if path.suffix.lower() in SUFFIXES and path.is_file() and not self._is_ours(path):
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if digest in waiting:
+                    originals.setdefault(digest, path.resolve())
+        found = [row for row in rows if row["sha256"] in originals]
+        with self._write() as db:
+            db.executemany(
+                "UPDATE recordings SET source = ? WHERE id = ?", [(str(originals[r["sha256"]]), r["id"]) for r in found]
+            )
+        for row in found:  # Only now that the links are saved.
+            try:
+                self._recording_path(row["speaker_id"], row["id"]).unlink(missing_ok=True)
+            except OSError:
+                pass  # In use. Deleting the recording removes it.
+        return LinkReport(len(found), sum(not r["source"] for r in rows if r["sha256"] not in originals))
 
     def delete_recording(self, recording_id: str) -> None:
         """Delete a recording and any dataset snapshot containing a copy of it.
 
-        Models already trained on it are kept.
+        Models already trained on it are kept, and so is the original of a linked recording.
         """
         with self._write() as db:
             recording = self._require_recording(db, recording_id)
             self._delete_datasets_with(db, [recording.id])
             db.execute("DELETE FROM recordings WHERE id = ?", (recording.id,))
-            self.audio_path(recording).unlink(missing_ok=True)
+            self._recording_path(recording.speaker_id, recording.id).unlink(missing_ok=True)
 
     def list_moods(self) -> list[str]:
         """Built-in moods followed by any custom ones in use."""
@@ -349,6 +402,11 @@ class VoiceLibrary:
                 raise InvalidInput("Some of the chosen recordings no longer exist or belong to someone else. Choose again.")
         for recording in recordings:
             if not self.audio_path(recording).is_file():
+                if recording.source:
+                    raise InvalidInput(
+                        f"This linked file is missing: {recording.source}. Put it back, or if you moved its folder,"
+                        " choose the new place under Change to linking on the Record page."
+                    )
                 raise InvalidInput(
                     f"The audio for recording {recording.id} is missing. Restore it from a backup or delete the recording."
                 )
@@ -364,15 +422,15 @@ class VoiceLibrary:
             with (folder / "metadata.jsonl").open("w", encoding="utf-8", newline="\n") as metadata:
                 for recording in recordings:
                     audio = f"audio/{recording.id}.wav"
-                    shutil.copyfile(self.audio_path(recording), folder / audio)
+                    info = normalise_to_wav(self.audio_path(recording), folder / audio)  # A linked file may have changed.
                     row = {
                         "audio": audio,
                         "text": recording.text,
                         "speaker_id": recording.speaker_id,
                         "speaker": recording.speaker,
                         "mood": recording.mood,
-                        "duration": recording.duration,
-                        "sample_rate": recording.sample_rate,
+                        "duration": info.duration,
+                        "sample_rate": info.sample_rate,
                     }
                     metadata.write(json.dumps(row, ensure_ascii=False) + "\n")
             with self._install(folder, "datasets", dataset_id) as (db, path):
@@ -397,7 +455,6 @@ class VoiceLibrary:
         backend: str,
         device: str,
         moods: Iterable[str],
-        dataset_id: str | None = None,
         details: dict | None = None,
     ) -> Model:
         """Move a directory of trained files into the registry as the next version."""
@@ -407,11 +464,10 @@ class VoiceLibrary:
                 "SELECT COALESCE(MAX(version), 0) + 1 FROM models WHERE speaker_id = ?", (speaker.id,)
             ).fetchone()[0]
             db.execute(
-                # The dataset is gone if one of its recordings was deleted during training.
-                "INSERT INTO models VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT id FROM datasets WHERE id = ?), ?)",
+                "INSERT INTO models VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)",
                 (
                     model_id, speaker.id, version, backend, device,
-                    json.dumps(list(moods)), json.dumps(details or {}, default=str), dataset_id, _now(),
+                    json.dumps(list(moods)), json.dumps(details or {}, default=str), _now(),
                 ),
             )
         return next(model for model in self.list_models() if model.id == model_id)
@@ -477,6 +533,9 @@ class VoiceLibrary:
         if not path.is_relative_to(self.root):
             raise InvalidInput(f"Library path leads outside the data root: {'/'.join(parts)}")
         return path
+
+    def _is_ours(self, path: Path) -> bool:
+        return path.resolve().is_relative_to(self.root)
 
     def _recording_path(self, speaker_id: str, recording_id: str) -> Path:
         return self._inside("recordings", speaker_id, f"{recording_id}.wav")
@@ -566,7 +625,7 @@ class VoiceLibrary:
 
 _SELECT_RECORDINGS = (
     "SELECT r.id, r.speaker_id, s.name AS speaker, r.mood, r.text, r.original_filename,"
-    " r.duration, r.sample_rate, r.channels, r.created_at"
+    " r.duration, r.sample_rate, r.channels, r.created_at, r.source"
     " FROM recordings r JOIN speakers s ON s.id = r.speaker_id"
 )
 

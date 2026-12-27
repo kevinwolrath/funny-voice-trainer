@@ -17,7 +17,7 @@ button:disabled { opacity: .45; cursor: not-allowed; }
 [role=tablist] { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; margin-bottom: 1rem; }
 [role=tab] { font-weight: 600; font-size: 1.1rem; border-color: var(--line); }
 [role=tab][aria-selected=true] { background: var(--sun); border-color: var(--sun); color: #2b2300; }
-form, #library > article, #bulk, #job, #result { background: var(--card); border: 1px solid var(--line); border-radius: 1rem; padding: 1.1rem; margin-bottom: 1rem; }
+form, #library > article, #bulk, #linking, #job, #result { background: var(--card); border: 1px solid var(--line); border-radius: 1rem; padding: 1.1rem; margin-bottom: 1rem; }
 form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; }
 form > label, legend { font-weight: 600; }
 label.small, .hint, small { font-weight: 400; color: var(--soft); font-size: .95rem; }
@@ -54,6 +54,7 @@ audio { width: 100%; }
 #picker label { display: flex; gap: .6rem; align-items: baseline; margin: 0; padding: .4rem .7rem; font-weight: normal; border-bottom: 1px solid var(--line); user-select: none; cursor: pointer; }
 #picker input { width: auto; min-height: 0; flex: none; }
 #picker span { min-width: 0; overflow-wrap: anywhere; }
+.pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .5rem; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
 article header { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
 article h2 { overflow-wrap: anywhere; }

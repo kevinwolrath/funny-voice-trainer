@@ -1,24 +1,24 @@
 """Local website over the shared library and service. Listens on this computer only."""
 
-import json
 import re
-import shutil
+import subprocess
+import sys
 import threading
 import time
 import webbrowser
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from dataclasses import asdict
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .audio import normalise_to_wav
 from .backends import VoiceBackend
 from .config import DEFAULT_BUDGET_USD, max_budget_usd
 from .errors import (
@@ -36,6 +36,14 @@ from .service import VoiceService
 from .tags import SOUNDS
 
 _STATIC = Path(__file__).parent / "static"
+_CHOOSE_FOLDER = """
+import tkinter
+from tkinter import filedialog
+root = tkinter.Tk()
+root.withdraw()
+root.attributes("-topmost", True)  # Or it could open behind the browser.
+print(filedialog.askdirectory(parent=root, title="Choose a folder", mustexist=True))
+"""
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 _STATUS = {InvalidInput: 422, NotFound: 404, ConflictError: 409, ApprovalRequired: 403, BackendUnavailable: 503}
 
@@ -124,6 +132,20 @@ class ModelRequest(SpeakerRequest):
     version: int
 
 
+class FolderRequest(BaseModel):
+    folder: str
+
+    def path(self) -> Path:
+        path = Path(self.folder.strip().strip('"'))  # Windows' "Copy as path" adds quotes.
+        if not path.is_absolute():
+            raise InvalidInput("Choose a folder, or type its full location, such as C:\\clips.")
+        return path
+
+
+class ImportRequest(FolderRequest):
+    consent: bool = False
+
+
 class CloudStartRequest(BaseModel):
     prepaid_without_auto_pay: bool = False
     accept_watchdog_on_this_computer: bool = False
@@ -197,7 +219,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
                 "duration": s.duration,
                 "moods": {mood: asdict(stats) for mood, stats in s.moods.items()},
                 "recordings": [
-                    {"id": r.id, "mood": r.mood, "text": r.text, "duration": r.duration}
+                    {"id": r.id, "mood": r.mood, "text": r.text, "duration": r.duration, "linked": bool(r.source)}
                     for r in library.list_recordings(s.speaker.name)
                 ],
                 "models": [
@@ -239,41 +261,39 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
             recording = library.add_recording(speaker, mood, upload, text, consent=consent)
         return {"id": recording.id, "speaker": recording.speaker, "mood": recording.mood}
 
-    @app.post("/api/import")
-    async def import_files(request: Request):
-        """A folder picked in the browser: audio files plus one CSV, with their paths in ``paths``."""
-        async with request.form(max_files=20_000, max_fields=10, max_part_size=8 << 20) as form:
-            files = form.getlist("files")
-            paths = json.loads(form.get("paths") or "[]")
-            if not files or len(files) != len(paths):
-                raise InvalidInput("Choose a folder containing audio files and a CSV.")
-            return await run_in_threadpool(
-                import_uploads, files, paths, form.get("speaker") or None, form.get("mood") or None,
-                form.get("consent") == "true",
-            )
+    @app.post("/api/choose-folder")
+    def choose_folder():
+        """Open a folder window on this computer: browsers do not tell a page where a chosen folder is."""
+        chosen = subprocess.run(
+            [sys.executable, "-X", "utf8", "-c", _CHOOSE_FOLDER], capture_output=True, text=True, encoding="utf-8",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if chosen.returncode:
+            raise BackendUnavailable("The folder window could not be opened. Type or paste the folder's location instead.")
+        return {"folder": str(Path(chosen.stdout.strip())) if chosen.stdout.strip() else ""}
 
-    def import_uploads(files, paths, speaker, mood, consent) -> dict:
-        with library.workspace() as work:
-            for file, name in zip(files, paths):
-                relative = PurePosixPath(name)
-                target = work.joinpath(*relative.parts)
-                if relative.is_absolute() or ".." in relative.parts or not target.resolve().is_relative_to(work.resolve()):
-                    raise InvalidInput(f"Unusable file name: {name}")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with target.open("wb") as output:
-                    shutil.copyfileobj(file.file, output)
-            report = import_folder(library, work, speaker=speaker, mood=mood, consent=consent)
+    @app.post("/api/import")
+    def import_files(body: ImportRequest):
+        report = import_folder(library, body.path(), consent=body.consent)
         return {
             "added": len(report.added),
             "already_present": report.already_present,
             "problems": [asdict(problem) for problem in report.problems],
         }
 
+    @app.post("/api/link")
+    def link(body: FolderRequest):
+        return asdict(library.link_recordings(body.path()))
+
     @app.get("/api/recordings/{recording_id}/audio")
     def recording_audio(recording_id: str):
         path = library.audio_path(library.get_recording(recording_id))
         if not path.is_file():
             raise NotFound("The audio for this recording is missing.")
+        if path.suffix.lower() != ".wav":  # A linked original that the browser may not be able to play.
+            with library.workspace() as work:
+                normalise_to_wav(path, work / "audio.wav")
+                return Response((work / "audio.wav").read_bytes(), media_type="audio/wav")
         return FileResponse(path, media_type="audio/wav")
 
     @app.delete("/api/recordings/{recording_id}")

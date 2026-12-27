@@ -82,14 +82,13 @@ def test_training_uses_only_the_selected_speaker_and_accumulates(service, backen
 
 def test_failed_training_keeps_existing_models_and_leaves_no_partials(service, backend):
     good = service.train("Kevin")
-    datasets = list((service.library.root / "datasets").iterdir())
     backend.fail = True
     with pytest.raises(BackendError, match="out of memory"):
         service.train("Kevin")
     assert service.library.list_models("Kevin") == [good]
     assert (good.path / "weights.bin").is_file()
     assert [p for p in (service.library.root / "models").iterdir()] == [good.path]
-    assert list((service.library.root / "datasets").iterdir()) == datasets
+    assert list((service.library.root / "datasets").iterdir()) == []  # Neither run leaves its copy of the clips.
 
 
 def test_deleting_a_recording_during_training_keeps_the_finished_model(service, library):
@@ -210,7 +209,6 @@ def test_deleting_a_speaker_removes_all_their_artifacts_only(service):
     service.library.delete_speaker("Kevin")
     assert service.library.list_models() == [kept]
     assert [p for p in (root / "models").iterdir()] == [kept.path]
-    assert len(list((root / "datasets").iterdir())) == 1
     assert list((root / "recordings").rglob("*.wav")) == [
         service.library.audio_path(service.library.list_recordings("Steve")[0])
     ]

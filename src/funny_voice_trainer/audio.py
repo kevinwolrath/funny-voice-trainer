@@ -11,6 +11,9 @@ from .errors import InvalidInput
 # Containers accepted from ffmpeg. Excludes playlist formats, which can reference other files.
 _FORMATS = "wav,w64,aiff,mp3,flac,ogg,aac,mov,mp4,m4a,matroska,webm,caf,asf,amr"
 
+# File names worth checking when looking through a folder for audio.
+SUFFIXES = {".wav", ".mp3", ".m4a", ".mp4", ".flac", ".ogg", ".opus", ".webm", ".aac", ".aif", ".aiff", ".wma", ".caf", ".amr"}
+
 
 @dataclass(frozen=True)
 class AudioInfo:
