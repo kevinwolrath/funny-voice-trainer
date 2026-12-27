@@ -11,7 +11,7 @@ async function open(args, permissions) {
   page.on("pageerror", (error) => { console.error(error); process.exitCode = 1; });
   page.on("console", (m) => { if (/Content Security/.test(m.text())) { console.error(m.text()); process.exitCode = 1; } });
   await page.goto(url);
-  await page.getByText("Added from Python").waitFor();
+  await page.getByRole("heading", { name: "Kevin" }).waitFor();
   return { browser, page };
 }
 
@@ -42,8 +42,12 @@ async function open(args, permissions) {
   await page.setInputFiles("#file", wav);
   await page.click("#save:enabled");
   await page.getByText("Saved a grumpy robot clip").waitFor();
-  await page.locator("article", { hasText: "Zoë the Great" }).locator("li").nth(1).waitFor(); // The list refreshes after the message.
-  assert.equal(await page.locator("article", { hasText: "Zoë the Great" }).locator("li").count(), 2);
+  const zoe = page.locator("article", { hasText: "Zoë the Great" });
+  await zoe.getByText("2 clips").waitFor(); // The list refreshes after the message.
+  assert.equal(await zoe.locator("li").count(), 2);
+  assert(await zoe.locator("li").first().isHidden()); // Lists start closed.
+  await zoe.locator("summary").click();
+  await zoe.getByText("Beep boop").waitFor();
 
   await page.click("#bulk summary");
   await page.setInputFiles("#folder", folder);
@@ -51,6 +55,13 @@ async function open(args, permissions) {
   await page.click("#import");
   await page.getByText("Added 2 clips.").waitFor();
   await page.getByText("Line 4, lost.wav: This file is not in the folder.").waitFor();
+  await page.getByRole("heading", { name: "Folder Fred" }).waitFor();
+  assert(await zoe.getByText("Beep boop").isVisible()); // An open list stays open when the page updates,
+  assert(await page.getByText("Added from Python").isHidden()); // and the others stay closed.
+  await zoe.locator("summary").click();
+  await zoe.getByText("Beep boop").waitFor({ state: "hidden" });
+  await zoe.locator("summary").click();
+  await page.screenshot({ path: `${shots}/library.png`, fullPage: true });
   await page.locator("#bulk").screenshot({ path: `${shots}/import.png` });
 
   await page.click("#tab-train");

@@ -107,7 +107,8 @@ function options(select, items) {
 const seconds = (n) => (n >= 90 ? `${(n / 60).toFixed(1)} minutes` : `${n.toFixed(0)} ${n.toFixed(0) === "1" ? "second" : "seconds"}`);
 const clips = (n) => `${n} ${n === 1 ? "clip" : "clips"}`;
 
-const expanded = new Set();
+const opened = new Set(); // IDs of speakers whose clips are showing.
+const expanded = new Set(); // IDs of speakers showing more than the first 50.
 const drawLibrary = () => $("library").replaceChildren(...state.speakers.map(speakerCard));
 
 function speakerCard(s) {
@@ -132,7 +133,9 @@ function speakerCard(s) {
   }
   // Thousands of rows would make the page crawl, so long lists open on request.
   const shown = expanded.has(s.id) ? s.recordings : s.recordings.slice(0, 50);
-  card.append(el("ul", { className: "clips" }, ...shown.map((r, i) => el("li", {},
+  const list = el("details", { open: opened.has(s.id), ontoggle: () => (list.open ? opened.add(s.id) : opened.delete(s.id)) },
+    el("summary", { textContent: "Recordings", ariaLabel: `Recordings of ${s.name}` }),
+    el("ul", { className: "clips" }, ...shown.map((r, i) => el("li", {},
     el("p", {}, `${i + 1}. `, el("b", { textContent: r.mood }), ` ${r.text}`),
     el("button", { className: "quiet", textContent: "Play", ariaLabel: `Play ${r.text}`, onclick: () => {
       playing?.pause();
@@ -146,11 +149,12 @@ function speakerCard(s) {
       });
     } })))));
   if (shown.length < s.recordings.length) {
-    card.append(el("button", { className: "quiet", textContent: `Show all ${clips(s.count)}`, onclick: () => {
+    list.append(el("button", { className: "quiet", textContent: `Show all ${clips(s.count)}`, onclick: () => {
       expanded.add(s.id);
       drawLibrary();
     } }));
   }
+  card.append(list);
   return card;
 }
 
