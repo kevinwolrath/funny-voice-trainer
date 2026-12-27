@@ -72,7 +72,7 @@ class VoiceBackend(ABC):
 
 def default_backends() -> list[VoiceBackend]:
     """Installed engines in order of preference; empty without the ``speech`` extra."""
-    from .cloud import CloudBackend, CloudF5Backend
+    from .cloud import CloudBackend, CloudF5Backend, CloudQwenBackend
     from .cloud_control import CloudControl
     from .engines import SpeechT5Backend, speech_installed
     from .external import external_backends
@@ -80,6 +80,9 @@ def default_backends() -> list[VoiceBackend]:
     if not speech_installed():
         return []
     control, external = CloudControl.find(), external_backends()
-    f5 = next(backend for backend in external if backend.name == "f5-tuned")
+    local = {backend.name: backend for backend in external}
     # The first backend with a voice's name speaks it, so the local ones go before their cloud twins.
-    return [SpeechT5Backend(), CloudBackend(control=control), *external, CloudF5Backend(f5, control=control)]
+    return [
+        SpeechT5Backend(), CloudBackend(control=control), *external,
+        CloudF5Backend(local["f5-tuned"], control=control), CloudQwenBackend(local["qwen3-tuned"], control=control),
+    ]

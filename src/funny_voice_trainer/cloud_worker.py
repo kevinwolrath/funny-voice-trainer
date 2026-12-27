@@ -13,7 +13,24 @@ import sys
 import zipfile
 from pathlib import Path
 
+RESULT_SUFFIXES = {".json", ".safetensors", ".model", ".txt"}  # No formats that can run code when loaded.
 _INSTALLED = "import importlib.metadata, sys; sys.exit(importlib.metadata.version(sys.argv[1]) != sys.argv[2])"
+
+
+def part_names(parts: int) -> list[str]:
+    return ["voice.zip"] if parts == 1 else [f"voice.zip.{number}" for number in range(1, parts + 1)]
+
+
+def split(whole: Path, targets: list[Path]) -> None:
+    """Cut a file into equal parts, so that each is small enough to collect."""
+    size = -(-whole.stat().st_size // len(targets))
+    with whole.open("rb") as source:
+        for target in targets:
+            left = size
+            with target.open("wb") as part:
+                while data := source.read(min(left, 1 << 20)):
+                    part.write(data)
+                    left -= len(data)
 
 
 def use_python_with_torch() -> None:
@@ -31,6 +48,7 @@ def tune_engine(folder: Path, options: dict, output: Path, environment: dict) ->
     """Run an experimental engine's worker, as external.py does on the user's computer."""
     request = {**options["request"], "work": str(Path("work").resolve()), "model": str(output.resolve())}
     Path("work").mkdir()
+    request["reference_audio"] = str((folder / request["reference_audio"]).resolve())
     for clip in request["clips"]:
         clip["audio"] = str((folder / clip["audio"]).resolve())
     done = None
@@ -89,10 +107,15 @@ def main() -> None:
         )
         if trained.returncode:
             raise SystemExit(trained.returncode)
-    with zipfile.ZipFile(Path(os.environ["CGC_OUTPUTS"], "voice.zip"), "w") as result:
+    print("Packing the voice...", flush=True)
+    outputs = [Path(os.environ["CGC_OUTPUTS"], name) for name in part_names(options.get("parts", 1))]
+    archive = outputs[0] if len(outputs) == 1 else Path("voice.zip")
+    with zipfile.ZipFile(archive, "w") as result:
         for path in output.rglob("*"):
-            if path.is_file():
+            if path.is_file() and path.suffix in RESULT_SUFFIXES:
                 result.write(path, path.relative_to(output).as_posix())
+    if len(outputs) > 1:
+        split(archive, outputs)
 
 
 if __name__ == "__main__":

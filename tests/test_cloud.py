@@ -25,6 +25,7 @@ from funny_voice_trainer import (  # noqa: E402
     ApprovalRequired,
     BackendError,
     BackendUnavailable,
+    InvalidInput,
     TrainingCancelled,
     VoiceService,
 )
@@ -127,27 +128,37 @@ print("Private line logged by a library", file=sys.stderr)
 say = lambda **m: print("@@" + json.dumps(m), flush=True)
 if r["steps"] == 13: say(error="it broke"); sys.exit()
 assert all(pathlib.Path(c["audio"]).is_file() and c["text"] for c in r["clips"]) and pathlib.Path(r["work"]).is_dir()
+assert pathlib.Path(r["reference_audio"]).is_file()
 say(progress="Step 5 of 5")
 (pathlib.Path(r["model"]) / "weights").mkdir()
-(pathlib.Path(r["model"]) / "weights" / "model.safetensors").write_bytes(b"trained")
+(pathlib.Path(r["model"]) / "weights" / "model.safetensors").write_bytes(b"trained" * 1000)
+(pathlib.Path(r["model"]) / "weights" / "README.md").write_text("not part of the voice")
 say(done={"steps": r["steps"], "clip_count": len(r["clips"])})
 '''
 
 
 @pytest.fixture
-def f5(tmp_path, library, make_wav):
-    folder = tmp_path / "engines" / "f5"
-    (folder / ".venv").mkdir(parents=True)
-    (folder / "worker.py").write_text(ENGINE, encoding="utf-8")
-    (folder / "requirements.txt").write_text("", encoding="utf-8")
+def engine_service(tmp_path, library, make_wav):
+    def build(name, backend):
+        folder = tmp_path / "engines" / name
+        (folder / ".venv").mkdir(parents=True)
+        (folder / "worker.py").write_text(ENGINE, encoding="utf-8")
+        (folder / "requirements.txt").write_text("--extra-index-url https://example.com\npytest\n", encoding="utf-8")
 
-    class FakeWorker(Worker):
-        python = Path(sys.executable)
+        class FakeWorker(Worker):
+            python = Path(sys.executable)
 
-    for i in range(6):
-        library.add_recording("Secret Name", "normal" if i % 2 else "angry", make_wav(f"{i}.wav", 200 + i, 11), f"Private line {i}")
-    local = ExternalBackend(Engine("f5", "F5-TTS", "none", supports_speed=True), FakeWorker("f5", tmp_path / "engines"), True)
-    return VoiceService(library, [SpeechT5Backend(), cloud.CloudBackend(0.05), local, cloud.CloudF5Backend(local, poll_seconds=0.05)])
+        for i in range(6):
+            library.add_recording("Secret Name", "normal" if i % 2 else "angry", make_wav(f"{i}.wav", 200 + i, 11), f"Private line {i}")
+        local = ExternalBackend(Engine(name, name, "none"), FakeWorker(name, tmp_path / "engines"), True)
+        return VoiceService(library, [SpeechT5Backend(), cloud.CloudBackend(0.05), local, backend(local, poll_seconds=0.05)])
+
+    return build
+
+
+@pytest.fixture
+def f5(engine_service):
+    return engine_service("f5", cloud.CloudF5Backend)
 
 
 def test_f5_can_be_tuned_in_the_cloud(f5, start_controller):
@@ -157,7 +168,7 @@ def test_f5_can_be_tuned_in_the_cloud(f5, start_controller):
     assert 0 < plan["max_cost"] <= 1
     model = cloud_train(f5, engine="f5-tuned", budget=1, steps=5)
     assert (model.device, model.backend, model.moods) == ("runpod", "f5-tuned", ("angry", "normal"))
-    assert (model.path / "weights" / "model.safetensors").read_bytes() == b"trained"
+    assert (model.path / "weights" / "model.safetensors").read_bytes() == b"trained" * 1000
     assert (model.path / "references.json").is_file() and not (model.path / "done.json").exists()
     assert model.details["clip_count"] == 6 and model.details["gpu"] == "NVIDIA RTX A4000"
     (job,) = app.jobs.list()
@@ -165,6 +176,31 @@ def test_f5_can_be_tuned_in_the_cloud(f5, start_controller):
     assert spec.image == cloud.CloudF5Backend.image and alive(app) == []
     record = spec.canonical_json() + json.dumps(app.jobs.events(job.job_id))
     assert "Step 5 of 5" in record and not any(secret in record for secret in SECRETS)
+
+
+def test_qwen_comes_back_in_parts(engine_service, start_controller, tmp_path):
+    """Owner request 2026-12-27. Its voice is larger than the controller lets one file be."""
+    qwen = engine_service("qwen3", cloud.CloudQwenBackend)
+    scripts = tmp_path / "engines" / "qwen3" / "vendor" / "Qwen3-TTS" / "finetuning"
+    scripts.mkdir(parents=True)
+    (scripts / "official.py").write_text("")
+    with (tmp_path / "engines" / "qwen3" / "worker.py").open("a") as worker:
+        worker.write('assert (pathlib.Path(__file__).parent / "vendor/Qwen3-TTS/finetuning/official.py").is_file()\n')
+    app = start_controller(transfer={"max_output_bytes": 3000})
+    model = cloud_train(qwen, engine="qwen3-tuned", budget=1, steps=6)
+    assert (model.device, model.backend) == ("runpod", "qwen3-tuned")
+    assert (model.path / "weights" / "model.safetensors").read_bytes() == b"trained" * 1000
+    assert not (model.path / "weights" / "README.md").exists()
+    assert len(app.jobs.spec(app.jobs.list()[0].job_id).outputs) == 4 and alive(app) == []
+
+
+def test_qwen_refuses_more_clips_than_fit_in_the_time_limit(engine_service, start_controller, monkeypatch):
+    qwen = engine_service("qwen3", cloud.CloudQwenBackend)
+    app = start_controller()
+    monkeypatch.setattr(cloud.CloudQwenBackend, "max_steps", 15)
+    with pytest.raises(InvalidInput, match="Choose 5 or fewer"):
+        cloud_train(qwen, engine="qwen3-tuned", budget=1, steps=None)
+    assert app.jobs.list() == []
 
 
 def test_a_failed_f5_run_says_why_and_saves_nothing(f5, start_controller):

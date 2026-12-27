@@ -25,9 +25,10 @@ from urllib.parse import quote, urlsplit
 
 from .backends import SynthesisRequest, TrainingJob, TrainingResult, VoiceBackend
 from .cloud_control import MAX_JOB_USD, CloudControl
+from .cloud_worker import RESULT_SUFFIXES, part_names
 from .config import setting
 from .engines import SpeechT5Backend, read_result
-from .errors import BackendError, BackendUnavailable, ConflictError
+from .errors import BackendError, BackendUnavailable, ConflictError, InvalidInput
 from .external import ExternalBackend, Worker
 
 DEFAULT_SERVER = "http://127.0.0.1:8785"
@@ -41,7 +42,6 @@ MAX_HOURLY_RATE = "0.75"
 _MODEL_DOWNLOAD_GB = "1.5"  # Base model, vocoder and Python packages.
 _MAX_OUTPUT_MB = 700
 _PACKAGES = ("transformers", "safetensors", "sentencepiece", "soundfile", "soxr")
-_RESULT_SUFFIXES = {".json", ".safetensors", ".model", ".txt"}  # No formats that can run code when loaded.
 _STAGES = {
     "RESERVED": "Waiting for the GPU controller...",
     "PROVISIONING": "Renting the computer...",
@@ -61,6 +61,7 @@ class _Refused(BackendError):
 def job_spec(
     gpu: str, max_total_usd: str, inputs: list[dict],
     image: str = IMAGE, minutes: int = MAX_RUNTIME_MINUTES, download_gb: str = _MODEL_DOWNLOAD_GB,
+    output_mb: int = _MAX_OUTPUT_MB, parts: int = 1,
 ) -> dict:
     """The complete request to the controller. Contains no names or dialogue."""
     return {
@@ -74,10 +75,10 @@ def job_spec(
             "max_runtime_minutes": minutes,
             "max_total_usd": max_total_usd,
             "max_hourly_rate_usd": MAX_HOURLY_RATE,
-            "max_output_mb": _MAX_OUTPUT_MB,
+            "max_output_mb": output_mb,
         },
         "inputs": inputs,
-        "outputs": [{"path": "voice.zip", "required": True}],
+        "outputs": [{"path": name, "required": True} for name in part_names(parts)],
         "checkpoints": None,
         "model_cache": {"download_gb": download_gb, "persistent": False},
         "storage": {"persistent": False},
@@ -89,12 +90,13 @@ class CloudBackend(VoiceBackend):
     name = SpeechT5Backend.name  # Voices trained here are ordinary SpeechT5 voices, spoken locally.
     devices = ("runpod",)
     image, minutes, download_gb = IMAGE, MAX_RUNTIME_MINUTES, _MODEL_DOWNLOAD_GB
+    output_mb, parts = _MAX_OUTPUT_MB, 1  # The controller limits the size of each file it collects.
 
     def __init__(self, poll_seconds: float = 3.0, control: CloudControl | None = None):
         self._poll, self.control = poll_seconds, control
 
     def _spec(self, gpu: str, max_total_usd: str, inputs: list[dict]) -> dict:
-        return job_spec(gpu, max_total_usd, inputs, self.image, self.minutes, self.download_gb)
+        return job_spec(gpu, max_total_usd, inputs, self.image, self.minutes, self.download_gb, self.output_mb, self.parts)
 
     def start_controller(self) -> None:
         """Start the GPU controller and run its safety check. Rents nothing."""
@@ -228,10 +230,16 @@ class CloudBackend(VoiceBackend):
 
     def _download(self, job_id: str, target: Path) -> None:
         outputs = self._persist(lambda: self._json("GET", f"/v1/jobs/{job_id}/manifest"))["outputs"]
-        (entry,) = [output for output in outputs if output["path"] == "voice.zip"]
-        self._persist(lambda: self._send("GET", f"/v1/jobs/{job_id}/outputs?path=voice.zip", save_to=target))
-        if _sha256(target) != entry["sha256"]:
-            raise BackendError("The downloaded voice was damaged. Nothing was saved.")
+        checksums = {output["path"]: output["sha256"] for output in outputs}
+        part = target.with_name("part")
+        with target.open("wb") as whole:
+            for name in part_names(self.parts):
+                self._persist(lambda: self._send("GET", f"/v1/jobs/{job_id}/outputs?path={name}", save_to=part))
+                if _sha256(part) != checksums[name]:
+                    raise BackendError("The downloaded voice was damaged. Nothing was saved.")
+                with part.open("rb") as source:
+                    shutil.copyfileobj(source, whole)
+                part.unlink()
 
     @staticmethod
     def _server() -> str:
@@ -279,12 +287,11 @@ class CloudBackend(VoiceBackend):
             ) from error
 
 
-class CloudF5Backend(CloudBackend):
-    """Fine-tunes F5-TTS with the same worker as on this computer. Speech is still generated here."""
+class CloudEngineBackend(CloudBackend):
+    """Fine-tunes an experimental engine with the same worker as on this computer. Speech is still generated here."""
 
-    # The same PyTorch as engines/f5/requirements.txt.
+    # The same PyTorch as in the engines' requirements.txt.
     image = "pytorch/pytorch:2.8.0-cuda12.6-cudnn9-runtime@sha256:dab81780fd94483b67b4b5679cc0024939b08e48540d39476d284cb29002ed69"
-    minutes, download_gb = 45, "3"
 
     def __init__(self, local: ExternalBackend, **options):
         super().__init__(**options)
@@ -300,11 +307,30 @@ class CloudF5Backend(CloudBackend):
         return self._local.train(job, self._tune)
 
     def _tune(self, job: TrainingJob, clips: list[dict], reference: Path) -> dict:
-        rented = self._run(job, lambda path: _write_engine_bundle(path, job, clips, self._local.worker))
+        rented = self._run(job, lambda path: _write_engine_bundle(path, job, clips, reference, self._local.worker, self.parts))
         done = job.output_dir / "done.json"
         details = json.loads(done.read_text(encoding="utf-8"))
         done.unlink()
         return {**details, **rented}
+
+
+class CloudF5Backend(CloudEngineBackend):
+    minutes, download_gb = 45, "3"
+
+
+class CloudQwenBackend(CloudEngineBackend):
+    minutes, download_gb = 60, "4"
+    output_mb, parts = 2600, 4
+    max_steps = 1500  # More might not finish in time, and an unfinished run costs money but returns nothing.
+
+    def _tune(self, job: TrainingJob, clips: list[dict], reference: Path) -> dict:
+        passes = -(-(job.steps or 3 * len(clips)) // len(clips))  # As in engines/qwen3/worker.py.
+        if passes * len(clips) > self.max_steps:
+            raise InvalidInput(
+                f"{len(clips)} clips may take longer than the {self.minutes} minutes a rented computer is allowed."
+                f" Choose {self.max_steps // 3} or fewer. Nothing was uploaded or spent."
+            )
+        return super()._tune(job, clips, reference)
 
 
 def _sha256(path: Path) -> str:
@@ -331,15 +357,18 @@ def _write_bundle(path: Path, job: TrainingJob) -> None:
         bundle.writestr("dataset/metadata.jsonl", "\n".join(rows))
 
 
-def _write_engine_bundle(path: Path, job: TrainingJob, clips: list[dict], worker: Worker) -> None:
+def _write_engine_bundle(path: Path, job: TrainingJob, clips: list[dict], reference: Path, worker: Worker, parts: int) -> None:
     """Pack an experimental engine's own code with the audio and dialogue. Names stay on this computer."""
     listing = "import importlib.metadata as m; print(*(f'{d.name}=={d.version}' for d in m.distributions()), sep='\\n')"
     installed = subprocess.run([str(worker.python), "-c", listing], capture_output=True, text=True, check=True).stdout
-    lines = (worker.folder / "requirements.txt").read_text(encoding="utf-8").split()
+    versions = {line.split("==")[0].lower(): line for line in installed.split()}
+    lines = (worker.folder / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    wanted = [line.split("==")[0].strip().lower() for line in lines if line.strip() and not line.startswith("-")]
     options = {
         "engine": worker.folder.name,
-        "requirements": [line for line in lines if "==" in line],
-        "request": {"action": "train", "steps": job.steps, "clips": [
+        "parts": parts,
+        "requirements": [versions[name] for name in wanted],
+        "request": {"action": "train", "steps": job.steps, "reference_audio": "dataset/reference.wav", "clips": [
             {"audio": f"dataset/{number}.wav", "text": clip["text"], "duration": clip["duration"]}
             for number, clip in enumerate(clips)
         ]},
@@ -347,8 +376,10 @@ def _write_engine_bundle(path: Path, job: TrainingJob, clips: list[dict], worker
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as bundle:
         bundle.writestr("job.json", json.dumps(options))
         bundle.writestr("constraints.txt", installed)  # So that the rented computer gets the versions tested here.
-        for file in (*worker.folder.parent.glob("*.py"), *worker.folder.glob("*.py")):
+        code = (*worker.folder.parent.glob("*.py"), *worker.folder.glob("*.py"), *worker.folder.glob("vendor/*/finetuning/*.py"))
+        for file in code:
             bundle.write(file, f"engines/{file.relative_to(worker.folder.parent).as_posix()}")
+        bundle.write(reference, "dataset/reference.wav")
         for number, clip in enumerate(clips):
             bundle.write(clip["audio"], f"dataset/{number}.wav")
 
@@ -357,7 +388,7 @@ def _extract(archive: Path, folder: Path) -> None:
     with zipfile.ZipFile(archive) as result:
         for entry in result.infolist():
             path = PurePosixPath(entry.filename)
-            if path.is_absolute() or ".." in path.parts or "\\" in entry.filename or path.suffix not in _RESULT_SUFFIXES:
+            if path.is_absolute() or ".." in path.parts or "\\" in entry.filename or path.suffix not in RESULT_SUFFIXES:
                 raise BackendError(f"The rented computer returned an unexpected file: {entry.filename}")
             target = folder.joinpath(*path.parts)
             target.parent.mkdir(parents=True, exist_ok=True)

@@ -79,7 +79,7 @@ def train(request):
             copy = target / source.relative_to(base)
             copy.parent.mkdir(parents=True, exist_ok=True)
             try:
-                os.link(source, copy)  # Shares disk space with the downloaded model.
+                os.link(source.resolve(), copy)  # Shares disk space with the downloaded model.
             except OSError:
                 shutil.copyfile(source, copy)
     save_file(state, target / "model.safetensors", metadata={"format": "pt"})

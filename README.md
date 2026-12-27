@@ -58,7 +58,7 @@ Add as many recordings as you like, then choose **A range** or **Pick them** und
 
 ## Voice engines
 
-SpeechT5 is installed with the app. Four newer engines are experimental, and speak only with an NVIDIA card in this computer. Fine-tuning F5-TTS can also run on RunPod; the others train here. To add them, install [uv](https://docs.astral.sh/uv/) and Git, then run:
+SpeechT5 is installed with the app. Four newer engines are experimental, and speak only with an NVIDIA card in this computer. Fine-tuning F5-TTS or Qwen3-TTS (up to 500 clips at a time) can also run on RunPod; the others train here. To add them, install [uv](https://docs.astral.sh/uv/) and Git, then run:
 
 ```
 engines\setup.bat
@@ -128,7 +128,7 @@ wav_path = service.speak("Kevin", "angry", "Anything at all")
 
 Expected failures are subclasses of `VoiceError` with messages suitable for users.
 
-By default, voices are made by fine-tuning [SpeechT5](https://huggingface.co/microsoft/speecht5_tts). Its voice vector is trained as one part per speaker plus one part per mood, together with the network's weights. RunPod runs the same training code, with 3000 steps by default instead of 1000. F5-TTS uses the same steps in both places. The experimental engines need conflicting packages, so each runs as a separate process from its folder in `engines`, through `external.py`.
+By default, voices are made by fine-tuning [SpeechT5](https://huggingface.co/microsoft/speecht5_tts). Its voice vector is trained as one part per speaker plus one part per mood, together with the network's weights. RunPod runs the same training code, with 3000 steps by default instead of 1000. F5-TTS and Qwen3-TTS use the same steps in both places. A Qwen3-TTS voice (2.5 GB) comes back in four parts, because the controller limits the size of each file. The experimental engines need conflicting packages, so each runs as a separate process from its folder in `engines`, through `external.py`.
 
 ```
 python -m pip install -e ".[speech,web,dev]"
