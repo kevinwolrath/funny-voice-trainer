@@ -235,6 +235,46 @@ def test_only_one_job_and_it_can_be_stopped(client, backend, library, make_wav, 
     assert library.list_models() == []
 
 
+def test_stopping_keeps_the_voice_so_far(client, backend, library, make_wav, monkeypatch):
+    """Owner request 2026-12-28: stop training without losing its work."""
+    add(client, make_wav())
+    original = backend.train
+
+    def slow(job):
+        while not job.stopping():
+            job.progress("Step 3 of 9")
+            time.sleep(0.01)
+        result = original(job)
+        result.details["stopped"] = "Stopped at step 3 of 9."
+        return result
+
+    monkeypatch.setattr(backend, "train", slow)
+    client.post("/api/train", json={"speaker": "Uncle Bob"})
+    assert not client.get("/api/state").json()["job"]["stopping"]
+    client.post("/api/train/finish")
+    job = wait(client)
+    assert (job["status"], job["version"], job["stopped"]) == ("done", 1, "Stopped at step 3 of 9.")
+    assert len(library.list_models()) == 1
+    monkeypatch.setattr(backend, "train", original)
+    client.post("/api/train", json={"speaker": "Uncle Bob"})  # The next run is not stopped too.
+    assert wait(client)["stopped"] == ""
+
+
+def test_closing_the_website_keeps_the_voice_so_far(library, backend, make_wav, monkeypatch):
+    original = backend.train
+
+    def slow(job):
+        while not job.stopping():
+            time.sleep(0.01)
+        return original(job)
+
+    monkeypatch.setattr(backend, "train", slow)
+    with TestClient(create_app(library, [backend]), base_url="http://localhost:8000") as client:
+        add(client, make_wav())
+        client.post("/api/train", json={"speaker": "Uncle Bob"})
+    assert len(library.list_models()) == 1
+
+
 def test_cloud_needs_approval_and_budget(client, backend, make_wav):
     add(client, make_wav())
     request = {"speaker": "Uncle Bob", "device": "runpod", "budget": 2}
@@ -306,12 +346,24 @@ def _playwright_available():
 
 
 @pytest.mark.skipif(not _playwright_available(), reason="node with playwright is not installed")
-def test_browser_flow(library, backend, make_wav, tmp_path):
+def test_browser_flow(library, backend, make_wav, tmp_path, monkeypatch):
     """REQ-01/07: record, deny the microphone, upload, train and speak in Chromium."""
     import socket
 
     import uvicorn
 
+    original = backend.train
+
+    def train(job):  # Fred's training lasts until it is stopped.
+        result = original(job)
+        if job.speaker.name == "Folder Fred":
+            while not job.stopping():
+                job.progress("Step 3 of 9")
+                time.sleep(0.05)
+            result.details["stopped"] = "Stopped at step 3 of 9."
+        return result
+
+    monkeypatch.setattr(backend, "train", train)
     (tmp_path / "originals").mkdir()
     library.add_recording("Kevin", "sad", make_wav("originals/cli.wav", 250), "Added from Python")
     with socket.socket() as probe:

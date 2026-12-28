@@ -102,5 +102,17 @@ async function open(args, permissions) {
   page.once("dialog", (dialog) => dialog.accept());
   await page.click("#delete-version");
   await page.waitForSelector("#no-voices:not([hidden])");
+
+  await page.click("#tab-train");
+  await page.selectOption("#train-speaker", "Folder Fred");
+  await page.click("#start-training");
+  await page.getByText("Step 3 of 9").waitFor();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await page.click("#cancel-training");
+  await page.locator("#job").screenshot({ path: `${shots}/stop.png` });
+  await page.click("#finish-training");
+  await page.getByText("Stopped at step 3 of 9.").waitFor();
+  await page.getByText(/The voice was saved\. Finished in/).waitFor();
+  assert(await page.isHidden("#job-stop"));
   await browser.close();
 })().catch((error) => { console.error(error); process.exit(1); });

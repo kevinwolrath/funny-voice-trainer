@@ -36,25 +36,44 @@ from funny_voice_trainer.external import Engine, ExternalBackend, Worker  # noqa
 SECRETS = ("Secret Name", "Private line")
 
 
-def run_workload(workspace, spec, image):
+def start_workload(workspace, spec):
     """What the controller's pod agent does, on this computer."""
     work = workspace / "work"
     work.mkdir(exist_ok=True)
     (workspace / "outputs").mkdir(exist_ok=True)
     env = {**os.environ, **dict(spec.env), "CGC_INPUTS": str(workspace / "inputs"), "CGC_OUTPUTS": str(workspace / "outputs")}
     command = [sys.executable, *spec.command[1:]]
-    done = subprocess.run(command, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
-    return done.returncode, done.stdout
+    return subprocess.Popen(command, cwd=work, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+
+
+def run_workload(workspace, spec, image):
+    process = start_workload(workspace, spec)
+    log, _ = process.communicate()
+    return process.returncode, log
 
 
 @pytest.fixture
 def start_controller(tmp_path, monkeypatch):
     from cloud_gpu_controller.app import ControllerApp
+    from cloud_gpu_controller.providers.base import WorkloadStatus
     from cloud_gpu_controller.providers.simulator import SimulatorProvider
 
     running = []
 
-    def start(**extra):
+    class LiveProvider(SimulatorProvider):
+        """Runs the work alongside the controller, so that saves can be collected while it trains."""
+
+        process = None
+
+        def start_workload(self, provider_id, spec):
+            super().start_workload(provider_id, spec)
+            self.process = self.process or start_workload(self._workspace(provider_id), spec)
+
+        def workload_status(self, provider_id):
+            self._running_row(provider_id)
+            return WorkloadStatus("running" if self.process.poll() is None else "exited", self.process.poll())
+
+    def start(live=False, **extra):
         base = tmp_path / "controller"
         base.mkdir()
         (base / "policy.json").write_text(json.dumps({
@@ -71,7 +90,7 @@ def start_controller(tmp_path, monkeypatch):
             "schema_version": 1, "install_id": "voicetest", "database": "controller.db", "policy": "policy.json", **extra,
         }))
         app = ControllerApp.from_config_file(base / "config.json")
-        app.use_provider(SimulatorProvider(
+        app.use_provider((LiveProvider if live else SimulatorProvider)(
             base / "sim.db", start_time=int(time.time()), time_scale=20, boot_seconds=1, billing_delay_seconds=1,
             consistency_seconds=1, default_workload_seconds=1, runtime=run_workload,
         ))
@@ -85,6 +104,9 @@ def start_controller(tmp_path, monkeypatch):
     for app, server, scheduler in running:
         scheduler.stop()
         server.shutdown()
+        if process := getattr(app.provider, "process", None):
+            process.kill()
+            process.communicate()
         app.db.close()
 
 
@@ -121,7 +143,7 @@ def test_cloud_training_returns_a_voice_that_speaks_locally(service, start_contr
 
 
 ENGINE = '''
-import json, pathlib, sys
+import json, pathlib, sys, time
 r = json.loads(sys.stdin.readline())
 print("Private line printed by a library")
 print("Private line logged by a library", file=sys.stderr)
@@ -129,8 +151,16 @@ say = lambda **m: print("@@" + json.dumps(m), flush=True)
 if r["steps"] == 13: say(error="it broke"); sys.exit()
 assert all(pathlib.Path(c["audio"]).is_file() and c["text"] for c in r["clips"]) and pathlib.Path(r["work"]).is_dir()
 assert pathlib.Path(r["reference_audio"]).is_file()
-say(progress="Step 5 of 5")
 (pathlib.Path(r["model"]) / "weights").mkdir()
+def save(step):
+    (pathlib.Path(r["model"]) / "weights" / "model.safetensors").write_bytes(b"step %d" % step)
+    say(saved={"steps": step, "stopped": f"Stopped at step {step} of {r['steps']}."})
+if r["steps"] == 17:
+    save(6); time.sleep(1); save(12); time.sleep(1); sys.exit(3)
+if r["steps"] == 1000:
+    for step in range(1, 1000):
+        save(step); time.sleep(2)
+say(progress="Step 5 of 5")
 (pathlib.Path(r["model"]) / "weights" / "model.safetensors").write_bytes(b"trained" * 1000)
 (pathlib.Path(r["model"]) / "weights" / "README.md").write_text("not part of the voice")
 say(done={"steps": r["steps"], "clip_count": len(r["clips"])})
@@ -191,16 +221,60 @@ def test_qwen_comes_back_in_parts(engine_service, start_controller, tmp_path):
     assert (model.device, model.backend) == ("runpod", "qwen3-tuned")
     assert (model.path / "weights" / "model.safetensors").read_bytes() == b"trained" * 1000
     assert not (model.path / "weights" / "README.md").exists()
-    assert len(app.jobs.spec(app.jobs.list()[0].job_id).outputs) == 4 and alive(app) == []
+    assert len(app.jobs.spec(app.jobs.list()[0].job_id).outputs) == 3 and alive(app) == []
 
 
-def test_qwen_refuses_more_clips_than_fit_in_the_time_limit(engine_service, start_controller, monkeypatch):
-    qwen = engine_service("qwen3", cloud.CloudQwenBackend)
-    app = start_controller()
-    monkeypatch.setattr(cloud.CloudQwenBackend, "max_steps", 15)
-    with pytest.raises(InvalidInput, match="Choose 5 or fewer"):
-        cloud_train(qwen, engine="qwen3-tuned", budget=1, steps=None)
-    assert app.jobs.list() == []
+def kept_step(model):
+    assert (model.path / "weights" / "model.safetensors").read_bytes() == b"step %d" % model.details["steps"]
+    assert not (model.path / "done.json").exists() and (model.path / "references.json").is_file()
+    return model.details["steps"]
+
+
+def test_stopping_a_cloud_run_keeps_the_voice_so_far(f5, start_controller):
+    """Owner request 2026-12-28: training can be stopped, here or on RunPod, without losing its work."""
+    app = start_controller(live=True)
+    pressed, messages = [], []
+
+    def progress(message):
+        messages.append(message)
+        jobs = app.jobs.list()
+        if not pressed and jobs and app.jobs.manifest(jobs[0].job_id)["checkpoints"]:
+            pressed.append(cloud.CloudBackend(0.05)._latest_save(jobs[0].job_id))
+
+    model = cloud_train(f5, engine="f5-tuned", budget=1, steps=1000, progress=progress, stopping=lambda: bool(pressed))
+    before = pressed[0]["number"] if pressed[0] else 0
+    assert before < kept_step(model) < 1000  # Waited for a save made after the button was pressed.
+    assert model.details["stopped"] == f"Stopped at step {model.details['steps']} of 1000."
+    assert any("Stopping after the next save" in message for message in messages)
+    assert finished(app).outcome == "cancelled" and alive(app) == []
+
+
+def test_losing_the_rented_computer_keeps_the_latest_save(f5, start_controller):
+    app = start_controller(live=True)
+
+    def progress(message):
+        jobs = app.jobs.list()
+        if jobs and cloud.CloudBackend(0.05)._latest_save(jobs[0].job_id):
+            for resource in alive(app):
+                app.provider.terminate_instance(resource.provider_id)
+
+    model = cloud_train(f5, engine="f5-tuned", budget=1, steps=1000, progress=progress)
+    assert kept_step(model) >= 1 and "Cloud training ended without a voice" not in model.details["stopped"]
+    assert "Stopped at step" in model.details["stopped"] and "lost" in model.details["stopped"]
+
+
+def test_a_crash_on_the_rented_computer_keeps_the_latest_save(f5, start_controller):
+    start_controller()
+    model = cloud_train(f5, engine="f5-tuned", budget=1, steps=17)
+    assert kept_step(model) == 12 and "stopped unexpectedly" in model.details["stopped"]
+
+
+def test_a_crash_or_time_limit_in_cloud_speecht5_keeps_its_progress(service, start_controller, monkeypatch):
+    monkeypatch.setattr(cloud, "_SENDING_MINUTES", cloud.MAX_RUNTIME_MINUTES)  # Leaves no time to train.
+    start_controller()
+    model = cloud_train(service)
+    assert model.details["steps"] == 1 and model.details["stopped"] == "Stopped at step 1 of 20."
+    assert service.speak("Secret Name", "angry", "Hi").is_file()
 
 
 def test_a_failed_f5_run_says_why_and_saves_nothing(f5, start_controller):
@@ -234,7 +308,7 @@ def test_upload_leaves_out_names(service, tmp_path):
 
     dataset = service.library.export_dataset()
     job = TrainingJob(service.library.get_speaker("Secret Name"), dataset, tmp_path, "runpod", print)
-    cloud._write_bundle(tmp_path / "b.zip", job)
+    cloud._write_bundle(tmp_path / "b.zip", job, cloud.CloudBackend().worker_limits)
     with zipfile.ZipFile(tmp_path / "b.zip") as bundle:
         assert not any(b"Secret Name" in bundle.read(name) for name in bundle.namelist())
 

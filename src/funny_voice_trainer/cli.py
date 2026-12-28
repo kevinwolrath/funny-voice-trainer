@@ -2,7 +2,9 @@
 
 import argparse
 import json
+import signal
 import sys
+import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict
 
@@ -146,6 +148,7 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
         if args.range:
             first, last = args.range
             chosen = [r.id for r in library.list_recordings(args.speaker)[first - 1:last]]
+        stopping = _stop_on_ctrl_c()
         model = service.train(
             args.speaker,
             device=args.device,
@@ -155,7 +158,10 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
             recording_ids=chosen,
             engine=args.engine,
             progress=_show_progress(),
+            stopping=stopping,
         )
+        if model.details.get("stopped"):
+            print(model.details["stopped"], file=sys.stderr)
         print(f"Trained {model.speaker} v{model.version}: {', '.join(model.moods)}.")
     elif args.command == "web":
         try:
@@ -191,6 +197,20 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
             raise InvalidInput(f"This permanently deletes everything for {speaker.name}. Add --yes to confirm.")
         library.delete_speaker(args.speaker)
         print(f"Deleted {speaker.name}.")
+
+
+def _stop_on_ctrl_c():
+    """Ctrl+C once stops training and keeps the voice so far; twice throws it away."""
+    pressed = threading.Event()
+
+    def press(*_):
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        pressed.set()
+        print("Stopping and saving. Press Ctrl+C again to throw this training away.", file=sys.stderr)
+
+    if threading.current_thread() is threading.main_thread():
+        signal.signal(signal.SIGINT, press)
+    return pressed.is_set
 
 
 def _show_progress():

@@ -123,7 +123,10 @@ clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pr
     <h2 id="job-title"></h2>
     <progress id="job-bar" max="100"></progress>
     <pre id="job-log" tabindex="0" aria-label="Training progress"></pre>
-    <button type="button" class="quiet" id="cancel-training">Stop training</button>
+    <div class="row" id="job-stop">
+      <button type="button" class="quiet" id="finish-training">Stop and keep the voice so far</button>
+      <button type="button" class="quiet" id="cancel-training">Throw this training away</button>
+    </div>
   </div>
 </section>
 <section role="tabpanel" id="speak" aria-labelledby="tab-speak" hidden>

@@ -54,7 +54,7 @@ class TrainingRunner:
     def __init__(self, service: VoiceService):
         self._service = service
         self._lock = threading.Lock()
-        self._cancel = threading.Event()
+        self._cancel, self._finish = threading.Event(), threading.Event()
         self._thread: threading.Thread | None = None
         self._state: dict = {"status": "idle", "messages": []}
         self._started = self._ended = time.monotonic()
@@ -62,7 +62,7 @@ class TrainingRunner:
     def state(self) -> dict:
         with self._lock:
             seconds = round((self._ended or time.monotonic()) - self._started)
-            return {**self._state, "messages": self._state["messages"][-30:], "seconds": seconds}
+            return {**self._state, "messages": self._state["messages"][-30:], "seconds": seconds, "stopping": self._finish.is_set()}
 
     def running(self, device: str | None = None) -> bool:
         state = self.state()
@@ -75,16 +75,23 @@ class TrainingRunner:
             self._state = {"status": "running", "speaker": speaker, "device": device, "messages": []}
             self._started, self._ended = time.monotonic(), None
             self._cancel.clear()
+            self._finish.clear()
             self._thread = threading.Thread(target=self._run, args=(speaker, device, options))
             self._thread.start()
 
+    def finish(self) -> None:
+        """Stop training early and keep the voice so far."""
+        self._finish.set()
+
     def cancel(self) -> None:
+        """Stop training and throw its work away."""
         self._cancel.set()
 
     def stop(self) -> None:
-        """Cancel and wait, so that a cloud computer is always shut down before exit."""
-        self.cancel()
-        if self._thread:
+        """Finish and wait, so that no work is lost and a cloud computer is always shut down before exit."""
+        self.finish()
+        if self._thread and self._thread.is_alive():
+            print("Saving the training so far. This can take a few minutes on RunPod...", flush=True)
             self._thread.join()
 
     def _progress(self, message: str) -> None:
@@ -99,8 +106,8 @@ class TrainingRunner:
 
     def _run(self, speaker: str, device: str, options: dict) -> None:
         try:
-            model = self._service.train(speaker, device=device, progress=self._progress, **options)
-            outcome = {"status": "done", "version": model.version}
+            model = self._service.train(speaker, device=device, progress=self._progress, stopping=self._finish.is_set, **options)
+            outcome = {"status": "done", "version": model.version, "stopped": model.details.get("stopped", "")}
         except TrainingCancelled as error:
             outcome = {"status": "cancelled", "error": str(error)}
         except VoiceError as error:
@@ -353,6 +360,11 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
         service.check_training(**options)
         runner.start(**options)
         return runner.state()
+
+    @app.post("/api/train/finish")
+    def finish():
+        runner.finish()
+        return {}
 
     @app.post("/api/train/cancel")
     def cancel():

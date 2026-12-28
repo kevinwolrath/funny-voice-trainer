@@ -14,6 +14,8 @@ import json
 import math
 import random
 import re
+import shutil
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -31,7 +33,7 @@ from transformers import (
 from transformers.utils import logging as transformers_logging
 
 from .config import setting
-from .errors import BackendError, InvalidInput
+from .errors import BackendError, InvalidInput, TrainingCancelled
 
 # Loading messages about unused weights would alarm users without helping them.
 transformers_logging.set_verbosity_error()
@@ -99,8 +101,16 @@ def train(
     *,
     steps: int,
     progress: Callable[[str], None],
+    stopping: Callable[[], bool] = lambda: False,
+    save_seconds: float = 300,
+    on_save: Callable[[], None] = lambda: None,
 ) -> dict:
-    """Fine-tune on a dataset snapshot and save a self-contained model directory."""
+    """Fine-tune on a dataset snapshot and save a self-contained model directory.
+
+    The voice so far is saved every ``save_seconds``, and kept if training then fails.
+    """
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
     base_model = setting("FUNNY_VOICE_BASE_MODEL") or BASE_MODEL
     vocoder = setting("FUNNY_VOICE_VOCODER") or VOCODER
     torch.manual_seed(0)
@@ -139,53 +149,86 @@ def train(
     model.train()
     queue: list[dict] = []
     losses: list[float] = []
-    for step in range(steps):
-        while len(queue) < _BATCH:
-            queue += order.sample(examples, len(examples))
-        batch = _collate(queue[:_BATCH], moods, tokenizer.pad_token_id, device)
-        queue = queue[_BATCH:]
-        remaining = 1 - step / steps
-        optimizer.param_groups[0]["lr"] = 0.0 if step < vector_only else base_lr * remaining
-        optimizer.param_groups[1]["lr"] = vector_lr * remaining
 
-        vectors = speaker + offsets[batch.pop("mood")]
-        with torch.autocast(device, dtype=torch.bfloat16, enabled=use_bf16):
-            loss = model(**batch, speaker_embeddings=vectors).loss
-        value = loss.item()
-        if not math.isfinite(value):
-            raise BackendError(f"Training became unstable at step {step + 1}. Check the recordings for noise or clipping.")
-        optimizer.zero_grad(set_to_none=True)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_([*model.parameters(), speaker, offsets], 1.0)
-        optimizer.step()
-        losses.append(value)
-        if (step + 1) % 10 == 0 or step + 1 == steps:
-            recent = losses[-10:]
-            progress(f"Step {step + 1} of {steps}, loss {sum(recent) / len(recent):.3f}")
+    def save() -> dict:
+        folder = output.with_name(f"{output.name}-new")
+        model.save_pretrained(folder / "model")
+        tokenizer.save_pretrained(folder / "model")
+        voice_decoder.save_pretrained(folder / "vocoder")
+        save_file(
+            {"speaker": speaker.detach().cpu().contiguous(), "moods": offsets.detach().cpu().contiguous()},
+            folder / "voice.safetensors",
+        )
+        window = max(1, min(20, len(losses) // 4))
+        voice = {
+            "moods": moods,
+            "details": {
+                "base_model": base_model,
+                "steps": len(losses),
+                "clips": len(examples),
+                "first_loss": round(sum(losses[:window]) / window, 4),
+                "last_loss": round(sum(losses[-window:]) / window, 4),
+                "trained_on": device,
+            },
+        }
+        if len(losses) < steps:
+            voice["details"]["stopped"] = f"Stopped at step {len(losses)} of {steps}."
+        (folder / "voice.json").write_text(json.dumps(voice, indent=2), encoding="utf-8")
+        previous = output.with_name(f"{output.name}-old")
+        shutil.rmtree(previous, ignore_errors=True)
+        output.replace(previous)
+        try:
+            folder.replace(output)
+        except OSError:
+            previous.replace(output)
+            raise
+        shutil.rmtree(previous, ignore_errors=True)
+        return voice
 
-    progress("Saving the model...")
-    output = Path(output)
-    model.save_pretrained(output / "model")
-    tokenizer.save_pretrained(output / "model")
-    voice_decoder.save_pretrained(output / "vocoder")
-    save_file(
-        {"speaker": speaker.detach().cpu().contiguous(), "moods": offsets.detach().cpu().contiguous()},
-        output / "voice.safetensors",
-    )
-    window = max(1, min(20, len(losses) // 4))
-    voice = {
-        "moods": moods,
-        "details": {
-            "base_model": base_model,
-            "steps": steps,
-            "clips": len(examples),
-            "first_loss": round(sum(losses[:window]) / window, 4),
-            "last_loss": round(sum(losses[-window:]) / window, 4),
-            "trained_on": device,
-        },
-    }
-    (output / "voice.json").write_text(json.dumps(voice, indent=2), encoding="utf-8")
-    return voice
+    voice, last_save = None, time.monotonic()
+    try:
+        for step in range(steps):
+            while len(queue) < _BATCH:
+                queue += order.sample(examples, len(examples))
+            batch = _collate(queue[:_BATCH], moods, tokenizer.pad_token_id, device)
+            queue = queue[_BATCH:]
+            remaining = 1 - step / steps
+            optimizer.param_groups[0]["lr"] = 0.0 if step < vector_only else base_lr * remaining
+            optimizer.param_groups[1]["lr"] = vector_lr * remaining
+
+            vectors = speaker + offsets[batch.pop("mood")]
+            with torch.autocast(device, dtype=torch.bfloat16, enabled=use_bf16):
+                loss = model(**batch, speaker_embeddings=vectors).loss
+            value = loss.item()
+            if not math.isfinite(value):
+                raise BackendError(f"Training became unstable at step {step + 1}. Check the recordings for noise or clipping.")
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_([*model.parameters(), speaker, offsets], 1.0)
+            optimizer.step()
+            losses.append(value)
+            if (step + 1) % 10 == 0 or step + 1 == steps:
+                recent = losses[-10:]
+                progress(f"Step {step + 1} of {steps}, loss {sum(recent) / len(recent):.3f}")
+            if stopping():
+                break
+            if time.monotonic() - last_save >= save_seconds and step + 1 < steps:
+                try:
+                    voice = save()
+                    on_save()
+                except OSError:  # Such as a full disk: a missed save must not end the training.
+                    progress("Could not save the training so far. Carrying on...")
+                last_save = time.monotonic()
+        progress("Saving the model...")
+        return save()
+    except TrainingCancelled:
+        raise
+    except Exception as error:
+        if not voice:
+            raise
+        voice["details"]["stopped"] += f" Training failed after that: {error}"
+        (output / "voice.json").write_text(json.dumps(voice, indent=2), encoding="utf-8")
+        return voice
 
 
 def _split(text: str, limit: int = 180) -> list[str]:
@@ -233,5 +276,11 @@ if __name__ == "__main__":
     parser.add_argument("dataset", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--steps", type=int, required=True)
+    parser.add_argument("--save-seconds", type=float, default=300)
+    parser.add_argument("--stop-at", type=float, default=math.inf, help="when to stop early, in seconds since 1970")
     options = parser.parse_args()
-    train(options.dataset, options.output, steps=options.steps, progress=lambda m: print(m, flush=True))
+    train(
+        options.dataset, options.output, steps=options.steps, progress=lambda m: print(m, flush=True),
+        stopping=lambda: time.time() > options.stop_at, save_seconds=options.save_seconds,
+        on_save=lambda: print("Saved the training so far", flush=True),
+    )

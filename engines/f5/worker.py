@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from worker_common import progress, run, serve  # noqa: E402
+from saving import run_training  # noqa: E402
+from worker_common import progress, reply, run, serve  # noqa: E402
 
 UPDATES = 1500
 loaded = (None, None)
@@ -35,7 +36,6 @@ def train(request):
     global loaded
     import torch
     from huggingface_hub import hf_hub_download
-    from safetensors.torch import save_file
 
     loaded = (None, None)
     torch.cuda.empty_cache()
@@ -62,24 +62,24 @@ def train(request):
                 loss = re.search(r"loss=\s*'?([\d.]+)", line)
                 progress(f"Step {step} of {epochs * per_epoch}" + (f", loss {float(loss[1]):.3f}" if loss else ""))
 
+    def finish(saved):
+        target = Path(request["model"]) / "weights"
+        target.mkdir(exist_ok=True)
+        shutil.copyfile(work / "trained.safetensors", target / "model.safetensors")
+        return {"epochs": epochs, "peak_gb": peak[0], "learning_rate": 1e-5, **saved}
+
     progress("Loading the speech model...")
     # The official script joins this name to its own data folder; a relative path keeps recordings in ours.
-    run([
+    saved = run_training([
         sys.executable, Path(__file__).with_name("finetune.py"), "train", work / "set",
         "--exp_name", "F5TTS_v1_Base", "--finetune", "--tokenizer", "pinyin", "--learning_rate", "1e-5",
         "--batch_size_per_gpu", frames, "--batch_size_type", "frame", "--max_samples", 16, "--epochs", epochs,
-        "--num_warmup_updates", max(20, updates // 10), "--save_per_updates", 10**9, "--last_per_updates", 10**9,
+        "--num_warmup_updates", max(20, updates // 10), "--save_per_updates", 10**9, "--last_per_updates", 1,
         "--keep_last_n_checkpoints", 0, "--bnb_optimizer",
-    ], on_line, env={"ACCELERATE_MIXED_PRECISION": "bf16", "WANDB_MODE": "disabled"})
+    ], request, epochs * per_epoch, on_line, lambda saved: reply(saved=finish(saved)),
+        env={"ACCELERATE_MIXED_PRECISION": "bf16", "WANDB_MODE": "disabled"})
     progress("Saving the model...")
-    state = torch.load(work / "set" / "model_last.pt", map_location="cpu", weights_only=True)["model_state_dict"]
-    target = Path(request["model"]) / "weights"
-    target.mkdir()
-    # Half precision, which is how F5-TTS loads it on a graphics card anyway: half the size, the same speech.
-    state = {k: (v.half() if v.is_floating_point() else v).contiguous().clone() for k, v in state.items()}
-    save_file(state, target / "model.safetensors")
-    shutil.rmtree(work / "set")
-    return {"epochs": epochs, "steps": epochs * per_epoch, "peak_gb": peak[0], "learning_rate": 1e-5}
+    return finish(saved)
 
 
 os.environ.setdefault("WANDB_MODE", "disabled")

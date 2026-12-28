@@ -6,6 +6,7 @@ protocol, reference clips, cancelling and failures. They say nothing about speec
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -26,8 +27,10 @@ for line in sys.stdin:
     r = json.loads(line)
     if r["action"] == "train":
         say(progress="Step 1 of 2")
-        if r["steps"] == 99: time.sleep(60)
         import pathlib; (pathlib.Path(r["model"]) / "weights").mkdir()
+        if r["steps"] == 99: time.sleep(60)
+        while r["steps"] == 50 and not (pathlib.Path(r["work"]) / "stop").exists():
+            say(progress="Step 3 of 50"); time.sleep(.1)
         say(done={"steps": r["steps"], "clip_count": len(r["clips"])})
     elif r["text"] == "Break": say(error="it broke")
     elif r["text"] == "Die": sys.exit(3)
@@ -107,6 +110,82 @@ def test_cancelling_stops_the_engine(service, backends, make_wav):
     with pytest.raises(TrainingCancelled):
         service.train("Kevin", engine="fake-tuned", steps=99, progress=cancel)
     assert backends[1].worker._process is None and service.library.list_models() == []
+
+
+def test_stopping_tells_the_engine_to_save(service, make_wav):
+    """Owner request 2026-12-28: training can be stopped without losing its work."""
+    service.library.add_recording("Kevin", "sad", make_wav("long.wav", 700, 45), "Long")
+    messages = []
+    model = service.train(
+        "Kevin", engine="fake-tuned", steps=50, progress=messages.append, stopping=lambda: "Step 3 of 50" in messages)
+    assert model.details["steps"] == 50 and service.library.list_models() == [model]
+
+
+TRAINER = """
+import os, sys, torch
+sys.path.insert(0, sys.argv[1])
+from saving import Saver, Stopped
+saver = Saver(lambda model: {"w": model})
+try:
+    for step in range(1, 11):
+        saver.step(step, torch.full((4,), float(step)))
+        print("step", step, flush=True)
+        if sys.argv[2] == "crash" and step == 7: raise ValueError("CUDA Error: gone")
+    saver.finish()
+except Stopped:
+    pass
+"""
+
+
+@pytest.mark.parametrize("how, step, stopped", [
+    ("finish", 10, None), ("crash", 7, "CUDA Error: gone"), ("stop", 1, "Stopped at step 1 of 10."), ("time", 1, "Stopped at step 1 of 10."),
+])
+def test_engines_keep_what_they_learned(tmp_path, monkeypatch, how, step, stopped):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import load_file
+
+    engines = Path(__file__).resolve().parents[1] / "engines"
+    monkeypatch.syspath_prepend(engines)
+    from saving import run_training
+
+    if how == "stop":
+        (tmp_path / "stop").touch()
+    request = {"work": str(tmp_path), "save_seconds": 0.000001, "stop_at": 1 if how == "time" else None}
+    # Collecting saves during training only happens on the rented computer, where an open file can be replaced.
+    request["publish"] = sys.platform != "win32"
+    lines, saves = [], []
+    facts = run_training([sys.executable, "-c", TRAINER, engines, how], request, 10, lines.append, saves.append)
+    assert facts["steps"] == step and (stopped or "") in facts.get("stopped", "") and ("stopped" in facts) == bool(stopped)
+    assert torch.equal(load_file(tmp_path / "trained.safetensors")["w"], torch.full((4,), float(step)))
+    assert bool(saves) == request["publish"] and all("Saved the training" not in line for line in lines)
+
+
+def test_a_crash_before_the_first_save_is_still_an_error(tmp_path, monkeypatch):
+    engines = Path(__file__).resolve().parents[1] / "engines"
+    monkeypatch.syspath_prepend(engines)
+    from saving import run_training
+
+    with pytest.raises(RuntimeError, match="CUDA Error"):
+        run_training([sys.executable, "-c", TRAINER, engines, "crash"], {"work": str(tmp_path)}, 10, print, print)
+
+
+def test_changes_rebuild_the_voice_exactly(tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    from safetensors.torch import save_file
+
+    monkeypatch.syspath_prepend(Path(__file__).resolve().parents[1] / "engines")
+    from saving import pack_changes, unpack_changes
+
+    torch.manual_seed(0)
+    base = {"a": torch.randn(500, 400).to(torch.bfloat16), "same": torch.randn(500, 400), "wide": torch.ones(3), "one": torch.tensor(2.0)}
+    after = {**base, "a": base["a"] + 1e-3, "wide": torch.ones(5), "one": torch.tensor(3.0), "extra": torch.arange(4)}
+    save_file(base, tmp_path / "base")
+    save_file(after, tmp_path / "after")
+    pack_changes(tmp_path / "base", tmp_path / "after", tmp_path / "changes")
+    assert (tmp_path / "changes").stat().st_size < (tmp_path / "after").stat().st_size / 4
+    rebuilt = unpack_changes(tmp_path / "base", tmp_path / "changes")
+    assert rebuilt.keys() == after.keys()
+    assert all(rebuilt[k].dtype == v.dtype and torch.equal(rebuilt[k], v) for k, v in after.items())
 
 
 def test_speaking_says_what_is_happening(service):

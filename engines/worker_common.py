@@ -48,8 +48,8 @@ def used_gb() -> float:
     return round(torch.cuda.max_memory_reserved() / 1e9, 2) if torch.cuda.is_available() else 0.0
 
 
-def serve(speak, train=None) -> None:
-    """``speak(request)`` returns (audio, sample rate); ``train(request)`` returns details to save."""
+def serve(speak, train=None, unpack=None) -> None:
+    """``speak(request)`` returns (audio, sample rate); ``train`` and ``unpack`` return details to save."""
     import soundfile
     import torch
 
@@ -60,8 +60,8 @@ def serve(speak, train=None) -> None:
         started = time.monotonic()
         try:
             torch.cuda.reset_peak_memory_stats()
-            if request["action"] == "train":
-                details = train(request)
+            if request["action"] != "speak":
+                details = {"train": train, "unpack": unpack}[request["action"]](request)
             else:
                 progress(message)
                 message = "Talking..."

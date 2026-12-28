@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from worker_common import progress, run, serve  # noqa: E402
+from saving import pack_changes, run_training, unpack_changes  # noqa: E402
+from worker_common import progress, reply, run, serve  # noqa: E402
 
 BASE = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
 SCRIPTS = Path(__file__).with_name("vendor") / "Qwen3-TTS" / "finetuning"
@@ -39,7 +40,7 @@ def train(request):
     global loaded
     import torch
     from huggingface_hub import snapshot_download
-    from safetensors.torch import load_file, save_file
+    from safetensors.torch import load_file
 
     loaded = (None, None)
     torch.cuda.empty_cache()
@@ -55,6 +56,7 @@ def train(request):
 
     epochs = max(1, -(-(request.get("steps") or EPOCHS * len(clips)) // len(clips)))
     total, facts = epochs * len(clips), {"peak_gb": 0.0, "final_loss": None}
+    target = Path(request["model"]) / "weights"
 
     def on_line(line):
         if match := re.search(r"Epoch (\d+) \| Step (\d+) \| Loss: ([\d.]+)", line):
@@ -63,17 +65,38 @@ def train(request):
         if match := re.search(r"peak_gb=([\d.]+)", line):
             facts["peak_gb"] = float(match[1])
 
+    def pack(saved):
+        target.mkdir(exist_ok=True)
+        pack_changes(base / "model.safetensors", work / "trained.safetensors", target / "changes.safetensors")
+        return {"epochs": epochs, "learning_rate": 2e-5, "base_revision": base.name, **facts, **saved}
+
     progress("Loading the speech model...")
-    run([sys.executable, Path(__file__).with_name("finetune.py"), "sft_12hz.py", "--init_model_path", base,
+    saved = run_training([sys.executable, Path(__file__).with_name("finetune.py"), "sft_12hz.py", "--init_model_path", base,
          "--output_model_path", work / "trained", "--train_jsonl", coded, "--batch_size", 1, "--lr", "2e-5",
-         "--num_epochs", epochs, "--speaker_name", "voice"], on_line)
+         "--num_epochs", epochs, "--speaker_name", "voice"],
+        request, total, on_line, lambda saved: reply(saved=pack(saved)))
 
     progress("Saving the model...")
-    # The script saves a voice that no longer accepts reference clips, which carry the mood here.
-    # The part it leaves out was not trained, so it is put back from the original model.
-    state = load_file(work / "trained" / f"checkpoint-epoch-{epochs - 1}" / "model.safetensors")
-    state |= {k: v for k, v in load_file(base / "model.safetensors").items() if k.startswith("speaker_encoder")}
-    target = Path(request["model"]) / "weights"
+    if request.get("publish"):
+        return pack(saved)
+    write_weights(base, target, load_file(work / "trained.safetensors"))
+    return {"epochs": epochs, "learning_rate": 2e-5, **facts, **saved}
+
+
+def unpack(request):
+    """Rebuild a voice trained on another computer, which sent only the differences from the original model."""
+    from huggingface_hub import snapshot_download
+
+    base, target = Path(snapshot_download(BASE, revision=request["base_revision"])), Path(request["model"]) / "weights"
+    changes = target / "changes.safetensors"
+    write_weights(base, target, unpack_changes(base / "model.safetensors", changes))
+    changes.unlink()
+    return {}
+
+
+def write_weights(base, target, state):
+    from safetensors.torch import save_file
+
     for source in base.rglob("*"):
         if source.is_file() and source != base / "model.safetensors":
             copy = target / source.relative_to(base)
@@ -83,8 +106,6 @@ def train(request):
             except OSError:
                 shutil.copyfile(source, copy)
     save_file(state, target / "model.safetensors", metadata={"format": "pt"})
-    shutil.rmtree(work / "trained")
-    return {"epochs": epochs, "steps": total, "learning_rate": 2e-5, **facts}
 
 
-serve(speak, train)
+serve(speak, train, unpack)

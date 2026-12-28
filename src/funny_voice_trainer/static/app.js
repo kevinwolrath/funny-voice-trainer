@@ -323,13 +323,15 @@ function drawTrain() {
   $("job-bar").hidden = !running;
   if (step) $("job-bar").value = (100 * step[1]) / step[2];
   else $("job-bar").removeAttribute("value");
-  const ending = job.status === "done" ? `Finished in ${clock(job.seconds)}. Open Speak to try it.` : job.error;
+  const ending = job.status === "done" ? `${job.stopped ? `${job.stopped}\nThe voice was saved. ` : ""}Finished in ${clock(job.seconds)}. Open Speak to try it.` : job.error;
   const log = [...job.messages, ...(ending ? [ending] : [])].join("\n");
   if ($("job-log").textContent !== log) {
     $("job-log").textContent = log;
     $("job-log").scrollTop = $("job-log").scrollHeight;
   }
-  $("cancel-training").hidden = !running;
+  $("job-stop").hidden = !running;
+  $("finish-training").disabled = Boolean(job.stopping);
+  $("finish-training").textContent = job.stopping ? "Stopping and saving..." : "Stop and keep the voice so far";
 }
 
 async function refresh() {
@@ -592,7 +594,12 @@ $("train-form").onsubmit = (event) => {
   }).then(refresh).catch((error) => notice(error.message, true));
 };
 
-$("cancel-training").onclick = () => attempt($("cancel-training"), () => api("/api/train/cancel", { method: "POST" }));
+$("finish-training").onclick = () => attempt($("finish-training"), () => api("/api/train/finish", { method: "POST" }));
+
+$("cancel-training").onclick = () => {
+  if (!confirm("Throw away everything this training has learned? To keep it, press Stop and keep the voice so far instead.")) return;
+  attempt($("cancel-training"), () => api("/api/train/cancel", { method: "POST" }));
+};
 
 // Speaking
 

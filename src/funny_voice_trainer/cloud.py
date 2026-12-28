@@ -25,10 +25,10 @@ from urllib.parse import quote, urlsplit
 
 from .backends import SynthesisRequest, TrainingJob, TrainingResult, VoiceBackend
 from .cloud_control import MAX_JOB_USD, CloudControl
-from .cloud_worker import RESULT_SUFFIXES, part_names
+from .cloud_worker import RESULT_SUFFIXES, SAVE_FOLDERS, part_names
 from .config import setting
 from .engines import SpeechT5Backend, read_result
-from .errors import BackendError, BackendUnavailable, ConflictError, InvalidInput
+from .errors import BackendError, BackendUnavailable, ConflictError, TrainingCancelled
 from .external import ExternalBackend, Worker
 
 DEFAULT_SERVER = "http://127.0.0.1:8785"
@@ -40,13 +40,14 @@ CLOUD_STEPS = 3000
 MAX_RUNTIME_MINUTES = 30
 MAX_HOURLY_RATE = "0.75"
 _MODEL_DOWNLOAD_GB = "1.5"  # Base model, vocoder and Python packages.
-_MAX_OUTPUT_MB = 700
+_MAX_OUTPUT_MB = 2100  # The voice, and the two latest saves of it.
+_SENDING_MINUTES = 12  # Kept free of training, to send the voice home before the deadline.
 _PACKAGES = ("transformers", "safetensors", "sentencepiece", "soundfile", "soxr")
 _STAGES = {
     "RESERVED": "Waiting for the GPU controller...",
     "PROVISIONING": "Renting the computer...",
     "RUNNING": "Training on the rented computer...",
-    "COLLECTING": "Collecting the voice...",
+    "COLLECTING": "Training has finished. Downloading the voice, which can take several minutes...",
     "TERMINATING": "Deleting the rented computer...",
 }
 _ENDED = {"TERMINATED", "RECONCILED", "REJECTED"}
@@ -79,7 +80,7 @@ def job_spec(
         },
         "inputs": inputs,
         "outputs": [{"path": name, "required": True} for name in part_names(parts)],
-        "checkpoints": None,
+        "checkpoints": {"path": SAVE_FOLDERS[0].split("/")[0], "interval_minutes": 1},
         "model_cache": {"download_gb": download_gb, "persistent": False},
         "storage": {"persistent": False},
         "env": {},
@@ -94,6 +95,13 @@ class CloudBackend(VoiceBackend):
 
     def __init__(self, poll_seconds: float = 3.0, control: CloudControl | None = None):
         self._poll, self.control = poll_seconds, control
+
+    @property
+    def worker_limits(self) -> dict:
+        """After ``train_seconds``, the rented computer stops training and returns the voice so far."""
+        return {
+            "parts": self.parts, "train_seconds": (self.minutes - _SENDING_MINUTES) * 60, "max_save_mb": self.output_mb // 3,
+        }
 
     def _spec(self, gpu: str, max_total_usd: str, inputs: list[dict]) -> dict:
         return job_spec(gpu, max_total_usd, inputs, self.image, self.minutes, self.download_gb, self.output_mb, self.parts)
@@ -161,9 +169,9 @@ class CloudBackend(VoiceBackend):
         }
 
     def train(self, job: TrainingJob) -> TrainingResult:
-        rented = self._run(job, lambda path: _write_bundle(path, job))
+        rented = self._run(job, lambda path: _write_bundle(path, job, self.worker_limits))
         result = read_result(job.output_dir)
-        return TrainingResult(result.moods, {**result.details, **rented})
+        return TrainingResult(result.moods, _details(result.details, rented))
 
     def _run(self, job: TrainingJob, write_bundle: Callable[[Path], None]) -> dict:
         """Train on a rented computer and unpack the voice into the job's output folder."""
@@ -187,30 +195,61 @@ class CloudBackend(VoiceBackend):
                     job.progress("Handing the recordings to the GPU controller...")
                     target = f"/v1/jobs/{job_id}/inputs?path={quote(path.name)}"
                     self._persist(lambda: self._send("PUT", target, path.read_bytes()))
-                record = self._follow(job_id, job.progress)
+                record = self._follow(job_id, job)
             except BaseException:
                 self._cancel(job_id)
                 raise
+            save, problem = None, ""
             if record["outcome"] != "succeeded":
-                raise BackendError(self._explain(job_id, record))
+                save = self._latest_save(job_id)
+                if not job.stopping():
+                    problem = self._explain(job_id, record)
+                if not save:
+                    if job.stopping():
+                        raise TrainingCancelled("Training was stopped before the rented computer had saved anything.")
+                    raise BackendError(problem)
             archive = Path(folder) / "voice.zip"
-            self._download(job_id, archive)
+            self._download(job_id, archive, save)
             _extract(archive, job.output_dir)
-        return {"gpu": plan["gpu"], "cloud_job": job_id}
+        return {"gpu": plan["gpu"], "cloud_job": job_id, **({"problem": problem} if problem else {})}
 
-    def _follow(self, job_id: str, progress: Callable[[str], None]) -> dict:
+    def _latest_save(self, job_id: str) -> dict | None:
+        """The newest save that has completely arrived from the rented computer."""
+        arrived = {f["path"]: f["sha256"] for f in self._persist(lambda: self._json("GET", f"/v1/jobs/{job_id}/manifest"))["checkpoints"]}
+        saves = []
+        for folder in SAVE_FOLDERS:
+            if f"{folder}/about.json" in arrived:
+                try:
+                    about = self._persist(lambda: self._json("GET", f"/v1/jobs/{job_id}/outputs?path={folder}/about.json"))
+                except _Refused:  # Being replaced by a newer one.
+                    continue
+                if all(arrived.get(f"{folder}/{name}") == sha256 for name, sha256 in about["files"].items()):
+                    saves.append({"folder": folder, **about})
+        return max(saves, key=lambda save: save["number"], default=None)
+
+    def _follow(self, job_id: str, job: TrainingJob) -> dict:
         """Wait until the controller confirms that the rented computer is gone."""
-        stage, last = None, 0.0
+        progress = job.progress
+        stage, last, known, ending = None, 0.0, None, False
         while True:
             record = self._persist(lambda: self._json("GET", f"/v1/jobs/{job_id}"))
             if record["state"] in _ENDED:
                 return record
+            if job.stopping() and not ending and record["state"] in ("RESERVED", "PROVISIONING", "RUNNING"):
+                # The rented computer cannot be asked to save, but does so every few minutes. Wait for one more.
+                save = (self._latest_save(job_id) or {"number": 0})["number"] if record["state"] == "RUNNING" else None
+                if known is None and save is not None:
+                    known = save
+                    progress("Stopping after the next save, so that nothing is lost. This can take a few minutes...")
+                elif save is None or save > known:
+                    self._cancel(job_id)
+                    ending = True
             if record["state"] != stage:
                 stage, last = record["state"], time.monotonic()
                 progress(_STAGES.get(stage, stage))
             elif time.monotonic() - last > self._poll * 4:  # Also gives the user a chance to cancel.
                 last = time.monotonic()
-                progress("Still working...")
+                progress(_STAGES["COLLECTING"] if stage == "COLLECTING" else "Still working...")
             time.sleep(self._poll)
 
     def _cancel(self, job_id: str) -> None:
@@ -225,15 +264,20 @@ class CloudBackend(VoiceBackend):
     def _explain(self, job_id: str, record: dict) -> str:
         events = self._persist(lambda: self._json("GET", f"/v1/jobs/{job_id}/logs"))["events"]
         logs = [event["message"] for event in events if event["message"].startswith("workload log tail:")]
-        detail = logs[-1][-1500:].strip() if logs else record["error"] or "no reason was given"
-        return f"Cloud training ended without a voice ({record['outcome']}): {detail}"
+        ending = [event["message"] for event in events if event["state"] == "TERMINATING"]
+        detail = logs[-1][-1500:].strip() if logs else record["error"] or (ending or ["no reason was given"])[0]
+        return f"Cloud training did not finish ({record['outcome']}): {detail}"
 
-    def _download(self, job_id: str, target: Path) -> None:
-        outputs = self._persist(lambda: self._json("GET", f"/v1/jobs/{job_id}/manifest"))["outputs"]
-        checksums = {output["path"]: output["sha256"] for output in outputs}
+    def _download(self, job_id: str, target: Path, save: dict | None = None) -> None:
+        """Fetch the finished voice, or an earlier save of it."""
+        if save:
+            checksums = {f"{save['folder']}/{name}": sha256 for name, sha256 in save["files"].items()}
+        else:
+            outputs = self._persist(lambda: self._json("GET", f"/v1/jobs/{job_id}/manifest"))["outputs"]
+            checksums = {output["path"]: output["sha256"] for output in outputs}
         part = target.with_name("part")
         with target.open("wb") as whole:
-            for name in part_names(self.parts):
+            for name in checksums if save else part_names(self.parts):
                 self._persist(lambda: self._send("GET", f"/v1/jobs/{job_id}/outputs?path={name}", save_to=part))
                 if _sha256(part) != checksums[name]:
                     raise BackendError("The downloaded voice was damaged. Nothing was saved.")
@@ -307,11 +351,15 @@ class CloudEngineBackend(CloudBackend):
         return self._local.train(job, self._tune)
 
     def _tune(self, job: TrainingJob, clips: list[dict], reference: Path) -> dict:
-        rented = self._run(job, lambda path: _write_engine_bundle(path, job, clips, reference, self._local.worker, self.parts))
+        rented = self._run(job, lambda path: _write_engine_bundle(path, job, clips, reference, self._local.worker, self.worker_limits))
         done = job.output_dir / "done.json"
         details = json.loads(done.read_text(encoding="utf-8"))
         done.unlink()
-        return {**details, **rented}
+        if (job.output_dir / "weights" / "changes.safetensors").is_file():
+            job.progress("Putting the voice together...")
+            request = {"action": "unpack", "model": str(job.output_dir), "base_revision": details["base_revision"]}
+            self._local.worker.request(request, job.progress)
+        return _details(details, rented)
 
 
 class CloudF5Backend(CloudEngineBackend):
@@ -320,17 +368,14 @@ class CloudF5Backend(CloudEngineBackend):
 
 class CloudQwenBackend(CloudEngineBackend):
     minutes, download_gb = 60, "4"
-    output_mb, parts = 2600, 4
-    max_steps = 1500  # More might not finish in time, and an unfinished run costs money but returns nothing.
+    output_mb, parts = 2600, 3
 
-    def _tune(self, job: TrainingJob, clips: list[dict], reference: Path) -> dict:
-        passes = -(-(job.steps or 3 * len(clips)) // len(clips))  # As in engines/qwen3/worker.py.
-        if passes * len(clips) > self.max_steps:
-            raise InvalidInput(
-                f"{len(clips)} clips may take longer than the {self.minutes} minutes a rented computer is allowed."
-                f" Choose {self.max_steps // 3} or fewer. Nothing was uploaded or spent."
-            )
-        return super()._tune(job, clips, reference)
+
+def _details(voice: dict, rented: dict) -> dict:
+    """What is kept about a voice, including why training ended early if it did."""
+    if problem := rented.pop("problem", ""):
+        voice = {**voice, "stopped": f"{voice.get('stopped', '')} {problem}".strip()}
+    return {**voice, **rented}
 
 
 def _sha256(path: Path) -> str:
@@ -338,10 +383,11 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _write_bundle(path: Path, job: TrainingJob) -> None:
+def _write_bundle(path: Path, job: TrainingJob, limits: dict) -> None:
     """Pack the code, audio and dialogue. Names and other metadata stay on this computer."""
     source = Path(__file__).parent
     options = {
+        **limits,
         "steps": job.steps or CLOUD_STEPS,
         "requirements": [f"{package}=={version(package)}" for package in _PACKAGES],
     }
@@ -357,7 +403,9 @@ def _write_bundle(path: Path, job: TrainingJob) -> None:
         bundle.writestr("dataset/metadata.jsonl", "\n".join(rows))
 
 
-def _write_engine_bundle(path: Path, job: TrainingJob, clips: list[dict], reference: Path, worker: Worker, parts: int) -> None:
+def _write_engine_bundle(
+    path: Path, job: TrainingJob, clips: list[dict], reference: Path, worker: Worker, limits: dict
+) -> None:
     """Pack an experimental engine's own code with the audio and dialogue. Names stay on this computer."""
     listing = "import importlib.metadata as m; print(*(f'{d.name}=={d.version}' for d in m.distributions()), sep='\\n')"
     installed = subprocess.run([str(worker.python), "-c", listing], capture_output=True, text=True, check=True).stdout
@@ -366,7 +414,7 @@ def _write_engine_bundle(path: Path, job: TrainingJob, clips: list[dict], refere
     wanted = [line.split("==")[0].strip().lower() for line in lines if line.strip() and not line.startswith("-")]
     options = {
         "engine": worker.folder.name,
-        "parts": parts,
+        **limits,
         "requirements": [versions[name] for name in wanted],
         "request": {"action": "train", "steps": job.steps, "reference_audio": "dataset/reference.wav", "clips": [
             {"audio": f"dataset/{number}.wav", "text": clip["text"], "duration": clip["duration"]}

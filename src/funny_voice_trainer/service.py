@@ -35,12 +35,14 @@ class VoiceService:
         recording_ids: Sequence[str] | None = None,
         engine: str | None = None,
         progress: Callable[[str], None] = lambda message: None,
+        stopping: Callable[[], bool] = lambda: False,
     ) -> Model:
         """Train on a speaker's recordings, or only those in ``recording_ids``, and save a new model version.
 
         ``engine`` is a backend's name; the default is the first one for the device.
         ``approved`` must only be true when a person has agreed to this particular
         cloud run: it uploads the speaker's recordings and spends up to ``budget``.
+        Once ``stopping`` returns true, training ends early and the voice so far is saved.
         """
         profile, backend, budget = self.check_training(
             speaker, device=device, budget=budget, approved=approved, steps=steps, recording_ids=recording_ids,
@@ -52,7 +54,9 @@ class VoiceService:
                 output = work / "model"
                 output.mkdir()
                 try:
-                    result = backend.train(TrainingJob(profile, dataset, output, device, progress, steps, budget))
+                    result = backend.train(TrainingJob(
+                        profile, dataset, output, device, progress, stopping, steps, budget,
+                    ))
                 except VoiceError:
                     raise
                 except Exception as error:

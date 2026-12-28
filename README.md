@@ -60,9 +60,18 @@ Clips copied into the app by an earlier version can be switched over with **Chan
 
 Add as many recordings as you like, then choose **A range** or **Pick them** under **Which recordings?** on the Train page. On the command line, use `--range 1-200`. Clips are numbered in the order they were added, which for a folder is the order of the CSV rows; deleting a clip renumbers the ones after it. The page shows which moods your choice includes: a voice can only learn moods it was trained on.
 
+### Stop without losing the work
+
+Press **Stop and keep the voice so far** on the Train page, or Ctrl+C once on the command line. The voice is saved as a new version you can use, with a note of the step it reached. Training also saves itself every few minutes, so a crash keeps everything up to the last save.
+
+- **On this computer** it stops within seconds.
+- **On RunPod** it waits for the next save to arrive, which can take a few minutes, then deletes the rented computer. The same happens by itself if the rented computer fails. If training would run past its time limit, it stops early and keeps the voice.
+
+A stopped voice cannot be trained further: the next run starts from the beginning. Closing the website with Ctrl+C also keeps the voice, but closing its window during training does not.
+
 ## Voice engines
 
-SpeechT5 is installed with the app. Four newer engines are experimental, and speak only with an NVIDIA card in this computer. Fine-tuning F5-TTS or Qwen3-TTS (up to 500 clips at a time) can also run on RunPod; the others train here. To add them, install [uv](https://docs.astral.sh/uv/) and Git, then run:
+SpeechT5 is installed with the app. Four newer engines are experimental, and speak only with an NVIDIA card in this computer. Fine-tuning F5-TTS or Qwen3-TTS can also run on RunPod; the others train here. To add them, install [uv](https://docs.astral.sh/uv/) and Git, then run:
 
 ```
 engines\setup.bat
@@ -79,7 +88,7 @@ Measurements, licences and known problems are in [docs/voice-engines.md](docs/vo
 
 Cloud training goes through [cloud-gpu-controller](https://github.com/kevinwolrath/cloud-gpu-controller), a separate program on this computer. It holds the RunPod keys and controls budgets, deadlines, its watchdog and deleting the rented computer. This app only holds a token for the `funny-voice` project, and never contacts RunPod itself.
 
-**Setup.** Give the controller a deployment with a `funny-voice` project whose budget is US$2, and `transfer.max_output_bytes` of at least 700 MB. Create a token, then add it to `.env` as `CGC_TOKEN`, with `CGC_SERVER` if the address differs from `.env.example`:
+**Setup.** Give the controller a deployment with a `funny-voice` project whose budget is US$2, `transfer.max_output_bytes` of at least 700 MB, and `transfer.chunk_bytes` of 8388608. The default of 1 MB makes downloads about six times slower, which can run past the deadline. Create a token, then add it to `.env` as `CGC_TOKEN`, with `CGC_SERVER` if the address differs from `.env.example`:
 
 ```
 cgc admin token-create --config admin-config.json --name funny-voice-app --project funny-voice

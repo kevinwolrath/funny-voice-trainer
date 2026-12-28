@@ -17,6 +17,8 @@ class TrainingJob:
     device: str
     progress: Callable[[str], None]
     """Call often: it raises to stop the job when the user cancels."""
+    stopping: Callable[[], bool] = lambda: False
+    """True once the user wants to stop and keep what was learned so far. Check it while training."""
     steps: int | None = None
     """Training steps, or None for the engine's default."""
     budget: float | None = None
@@ -28,7 +30,7 @@ class TrainingResult:
     moods: Sequence[str]
     """Only moods the trained model can genuinely be conditioned on."""
     details: dict = field(default_factory=dict)
-    """JSON-serialisable facts such as base model, steps and loss."""
+    """JSON-serialisable facts such as base model, steps and loss. ``stopped`` says why training ended early, if it did."""
 
 
 @dataclass(frozen=True)

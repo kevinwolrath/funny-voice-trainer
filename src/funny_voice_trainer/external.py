@@ -180,10 +180,15 @@ class ExternalBackend(VoiceBackend):
 
     def _tune(self, job: TrainingJob, clips: list[dict], reference: Path) -> dict:
         with tempfile.TemporaryDirectory(dir=job.output_dir.parent, ignore_cleanup_errors=True) as work:
+            def progress(message: str) -> None:
+                if job.stopping():
+                    (Path(work) / "stop").touch()  # Seen after the current step by engines/saving.py.
+                job.progress(message)
+
             return self.worker.request({
                 "action": "train", "clips": clips, "work": work, "model": str(job.output_dir), "steps": job.steps,
                 "reference_audio": str(reference),
-            }, job.progress)
+            }, progress)
 
     def synthesize(self, request: SynthesisRequest) -> dict:
         reference = json.loads((request.model_dir / "references.json").read_text(encoding="utf-8"))[request.mood]

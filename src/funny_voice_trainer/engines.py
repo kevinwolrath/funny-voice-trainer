@@ -48,6 +48,7 @@ class SpeechT5Backend(VoiceBackend):
                 job.output_dir,
                 steps=job.steps or LOCAL_STEPS,
                 progress=job.progress,
+                stopping=job.stopping,
             )
         return read_result(job.output_dir)
 
