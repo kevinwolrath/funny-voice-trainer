@@ -31,8 +31,7 @@ CREATE TABLE speakers (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     name_key TEXT NOT NULL UNIQUE,
-    created_at TEXT NOT NULL,
-    consent_at TEXT
+    created_at TEXT NOT NULL
 );
 CREATE TABLE recordings (
     id TEXT PRIMARY KEY,
@@ -74,7 +73,6 @@ class Speaker:
     id: str
     name: str
     created_at: str
-    consent_at: str | None
 
 
 @dataclass(frozen=True)
@@ -213,13 +211,6 @@ class VoiceLibrary:
             )
             return self._require_speaker(db, new_name)
 
-    def confirm_consent(self, name: str) -> Speaker:
-        """Record that the speaker consents, with parental permission for a minor."""
-        with self._write() as db:
-            speaker = self._require_speaker(db, name)
-            self._set_consent(db, speaker.id)
-            return self._require_speaker(db, name)
-
     def delete_speaker(self, name: str) -> None:
         """Delete a speaker with their recordings, datasets, models and generated speech."""
         with self._write() as db:
@@ -237,7 +228,7 @@ class VoiceLibrary:
     # Recordings
 
     def add_recording(
-        self, speaker: str, mood: str, file: str | Path, text: str, *, consent: bool = False, link: bool = False
+        self, speaker: str, mood: str, file: str | Path, text: str, *, link: bool = False
     ) -> Recording:
         """Add an audio file, creating the speaker if new.
 
@@ -263,8 +254,6 @@ class VoiceLibrary:
             try:
                 with self._write() as db:
                     profile = self._find_speaker(db, speaker) or self._insert_speaker(db, speaker)
-                    if consent:
-                        self._set_consent(db, profile.id)
                     duplicate = db.execute(
                         "SELECT id, mood FROM recordings WHERE speaker_id = ? AND (sha256 = ? OR source = ?)",
                         (profile.id, digest, original),
@@ -609,12 +598,11 @@ class VoiceLibrary:
 
     def _insert_speaker(self, db: sqlite3.Connection, name: str) -> Speaker:
         display, key = _clean_name(name)
-        db.execute("INSERT INTO speakers VALUES (?, ?, ?, ?, NULL)", (uuid.uuid4().hex, display, key, _now()))
+        db.execute(
+            "INSERT INTO speakers (id, name, name_key, created_at) VALUES (?, ?, ?, ?)",
+            (uuid.uuid4().hex, display, key, _now()),
+        )
         return self._require_speaker(db, name)
-
-    @staticmethod
-    def _set_consent(db: sqlite3.Connection, speaker_id: str) -> None:
-        db.execute("UPDATE speakers SET consent_at = COALESCE(consent_at, ?) WHERE id = ?", (_now(), speaker_id))
 
     def _require_recording(self, db: sqlite3.Connection, recording_id: str) -> Recording:
         row = db.execute(f"{_SELECT_RECORDINGS} WHERE r.id = ?", (recording_id,)).fetchone()
@@ -631,7 +619,7 @@ _SELECT_RECORDINGS = (
 
 
 def _speaker(row: sqlite3.Row) -> Speaker:
-    return Speaker(row["id"], row["name"], row["created_at"], row["consent_at"])
+    return Speaker(row["id"], row["name"], row["created_at"])
 
 
 def _recording(row: sqlite3.Row) -> Recording:

@@ -106,7 +106,7 @@ The controller deletes the rented computer when training finishes, fails or is s
 
 ## Privacy
 
-Only record people who agree, with a parent's permission for children. The app reminds you when this has not been noted for a speaker. Generated speech imitates a real person, so never use it to deceive anyone.
+Generated speech imitates a real person, so never use it to deceive anyone.
 
 Recordings, words, voices and generated speech are stored in `data`, which Git ignores. Linked clips stay in your own folder, so back that up too. Training makes a temporary copy of the clips and deletes it when it ends. **Deleting this folder deletes `data` too, so back it up first.** Avoid `git clean -x`, which also deletes it. To store it elsewhere, set `FUNNY_VOICE_DATA_ROOT` in `.env`.
 
@@ -115,7 +115,7 @@ To delete one trained version of a voice, choose it under **Voice version** on t
 ## Command line
 
 ```
-python voice.py add --speaker "Kevin" --mood angry --file recording.wav --text "Clean your bedroom!" --consent
+python voice.py add --speaker "Kevin" --mood angry --file recording.wav --text "Clean your bedroom!"
 python voice.py import --folder clips
 python voice.py link --folder clips
 python voice.py list

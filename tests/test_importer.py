@@ -31,13 +31,12 @@ def labels(report):
 
 def test_whole_folder_is_imported_with_its_labels(library, folder):
     write(folder, GOOD)
-    report = import_folder(library, folder, consent=True)
+    report = import_folder(library, folder)
     assert labels(report) == [
         ("Kevin", "normal", "Hello"), ("Uncle Bob", "happy", "Pancakes, hooray!"), ("Kevin", "angry", "Clean your bedroom!"),
     ]
     assert report.problems == [] and library.list_recordings() == report.added
     assert library.audio_path(report.added[2]).read_bytes() == (folder / "angry ones/c.wav").read_bytes()
-    assert library.get_speaker("Kevin").consent_at
 
 
 def test_reimport_adds_only_what_is_new(library, folder, make_wav):
@@ -152,7 +151,7 @@ def test_web_import(library, folder):
     with TestClient(create_app(library, []), base_url="http://localhost") as client:
         assert client.post("/api/import", json={"folder": "clips"}).status_code == 422
         assert client.post("/api/import", json={"folder": ""}).status_code == 422
-        report = client.post("/api/import", json={"folder": f'"{folder}"', "consent": True}).json()
+        report = client.post("/api/import", json={"folder": f'"{folder}"'}).json()
         assert report == {"added": 3, "already_present": 0, "problems": []}
         recording = library.list_recordings("Uncle Bob")[0]
         assert client.get(f"/api/recordings/{recording.id}/audio").content == (folder / "b.wav").read_bytes()

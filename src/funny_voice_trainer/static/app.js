@@ -129,13 +129,6 @@ function speakerCard(s) {
       el("button", { className: "quiet", textContent: "Delete", onclick: () => remove(s) }))),
     el("p", { className: "counts", textContent:
       `${clips(s.count)}, ${seconds(s.duration)}. ${used.length ? `Has: ${used.join(", ")}. ` : ""}${missing.length ? `Still to try: ${missing.join(", ")}.` : ""}` }));
-  if (!s.consent) {
-    card.append(el("p", { className: "row counts" }, "Reminder: permission isn't noted for this speaker yet.",
-      el("button", { className: "quiet", textContent: "They agree", onclick: (e) => attempt(e.target, async () => {
-        await api("/api/speakers/consent", { json: { speaker: s.name } });
-        await refresh();
-      }) })));
-  }
   // Thousands of rows would make the page crawl, so long lists open on request.
   const shown = expanded.has(s.id) ? s.recordings : s.recordings.slice(0, 50);
   const list = el("details", { open: opened.has(s.id), ontoggle: () => (list.open ? opened.add(s.id) : opened.delete(s.id)) },
@@ -459,7 +452,6 @@ $("record-form").onsubmit = (event) => {
     body.append("speaker", $("speaker").value);
     body.append("mood", chosenMood());
     body.append("text", $("dialogue").value);
-    body.append("consent", $("consent").checked);
     body.append("file", clip);
     const saved = await api("/api/recordings", { method: "POST", body });
     setClip(null);
@@ -487,7 +479,7 @@ $("import-form").onsubmit = (event) => {
     $("import-result").textContent = "Adding...";
     let report;
     try {
-      report = await api("/api/import", { json: { folder: $("folder").value, consent: $("import-consent").checked } });
+      report = await api("/api/import", { json: { folder: $("folder").value } });
     } catch (error) {
       $("import-result").textContent = "";
       throw error;

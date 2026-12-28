@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import sqlite3
 import subprocess
 import wave
 from concurrent.futures import ThreadPoolExecutor
@@ -235,3 +236,13 @@ def test_concurrent_adds_share_one_new_profile(library, make_wav):
         list(pool.map(lambda f: library.add_recording("Kevin", "happy", f, f.name), files))
     assert [s.name for s in library.list_speakers()] == ["Kevin"]
     assert len(library.list_recordings("Kevin")) == 12
+
+
+def test_existing_database_with_legacy_speaker_column_still_works(library, make_wav):
+    db = sqlite3.connect(library.root / "voice_library.sqlite3")
+    db.execute("ALTER TABLE speakers ADD COLUMN consent_at TEXT")
+    db.close()
+    reopened = VoiceLibrary(library.root)
+    added = reopened.add_recording("Kevin", "normal", make_wav(), "Hello")
+    assert reopened.get_speaker("Kevin").name == "Kevin"
+    assert reopened.list_recordings("Kevin") == [added]

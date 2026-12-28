@@ -150,10 +150,6 @@ class FolderRequest(BaseModel):
         return path
 
 
-class ImportRequest(FolderRequest):
-    consent: bool = False
-
-
 class CloudStartRequest(BaseModel):
     prepaid_without_auto_pay: bool = False
     accept_watchdog_on_this_computer: bool = False
@@ -225,7 +221,6 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
             {
                 "id": s.speaker.id,
                 "name": s.speaker.name,
-                "consent": bool(s.speaker.consent_at),
                 "count": s.count,
                 "duration": s.duration,
                 "moods": {mood: asdict(stats) for mood, stats in s.moods.items()},
@@ -261,8 +256,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
 
     @app.post("/api/recordings", status_code=201)
     def add_recording(
-        speaker: str = Form(), mood: str = Form(), text: str = Form(),
-        consent: bool = Form(False), file: UploadFile = File(),
+        speaker: str = Form(), mood: str = Form(), text: str = Form(), file: UploadFile = File(),
     ):
         # Only the suffix of the browser's file name is used on disk.
         name = Path((file.filename or "recording.wav").replace("\\", "/")).name
@@ -272,7 +266,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
             with upload.open("wb") as target:
                 while chunk := file.file.read(1 << 20):
                     target.write(chunk)
-            recording = library.add_recording(speaker, mood, upload, text, consent=consent)
+            recording = library.add_recording(speaker, mood, upload, text)
         return {"id": recording.id, "speaker": recording.speaker, "mood": recording.mood}
 
     @app.post("/api/choose-folder")
@@ -287,8 +281,8 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
         return {"folder": str(Path(chosen.stdout.strip())) if chosen.stdout.strip() else ""}
 
     @app.post("/api/import")
-    def import_files(body: ImportRequest):
-        report = import_folder(library, body.path(), consent=body.consent)
+    def import_files(body: FolderRequest):
+        report = import_folder(library, body.path())
         return {
             "added": len(report.added),
             "already_present": report.already_present,
@@ -313,11 +307,6 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
     @app.delete("/api/recordings/{recording_id}")
     def delete_recording(recording_id: str):
         library.delete_recording(recording_id)
-        return {}
-
-    @app.post("/api/speakers/consent")
-    def consent(body: SpeakerRequest):
-        library.confirm_consent(body.speaker)
         return {}
 
     @app.post("/api/speakers/rename")

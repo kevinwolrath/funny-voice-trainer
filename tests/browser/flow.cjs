@@ -23,6 +23,7 @@ async function open(args, permissions) {
   await denied.browser.close();
 
   const { browser, page } = await open(["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"], ["microphone"]);
+  assert.equal(await page.getByText(/permission|agrees to this/i).count(), 0);
   await page.fill("#speaker", "Zoë the Great");
   await page.check("[name=mood][value=sarcastic]", { force: true });
   await page.click("#idea");

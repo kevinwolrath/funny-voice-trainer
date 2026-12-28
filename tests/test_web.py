@@ -98,13 +98,13 @@ def test_invalid_recordings_are_rejected_with_a_message(client, library, make_wa
     assert library.list_speakers() == []
 
 
-def test_consent_is_a_reminder_not_a_gate(client, make_wav):
+def test_no_permission_prompts_or_reminders(client, make_wav):
     assert add(client, make_wav("a.wav", 200)).status_code == 201
-    assert client.get("/api/state").json()["speakers"][0]["consent"] is False
+    speaker = client.get("/api/state").json()["speakers"][0]
+    assert "consent" not in speaker
+    assert client.post("/api/speakers/consent", json={"speaker": "Uncle Bob"}).status_code in (404, 405)
     assert client.post("/api/train", json={"speaker": "Uncle Bob"}).status_code == 202
     assert wait(client)["status"] == "done"
-    assert client.post("/api/speakers/consent", json={"speaker": "Uncle Bob"}).status_code == 200
-    assert client.get("/api/state").json()["speakers"][0]["consent"] is True
 
 
 def test_train_then_speak(client, backend, make_wav):

@@ -42,7 +42,6 @@ def import_folder(
     *,
     speaker: str | None = None,
     mood: str | None = None,
-    consent: bool = False,
 ) -> ImportReport:
     """Add every recording listed in the CSV, as links: the audio files stay where they are.
 
@@ -65,7 +64,7 @@ def import_folder(
                 raise InvalidInput("This line has more columns than the headings. Put quotes around text containing commas.")
             path = _locate(row["file"], folder, files)
             mood_label = MOOD_SYNONYMS.get(row["mood"].lower(), row["mood"])
-            added.append(library.add_recording(row["speaker"], mood_label, path, row["text"], consent=consent, link=True))
+            added.append(library.add_recording(row["speaker"], mood_label, path, row["text"], link=True))
         except ConflictError:
             already_present += 1
         except VoiceError as error:

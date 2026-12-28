@@ -39,7 +39,6 @@
       <label class="file">or choose an audio file <input type="file" id="file" accept="audio/*,.wav,.mp3,.m4a,.flac,.ogg,.webm"></label>
     </div>
     <audio id="preview" controls hidden></audio>
-    <label class="check"><input type="checkbox" id="consent"> <span>The speaker agrees to this, and so does a parent if they are a child.</span></label>
     <button type="submit" class="main" id="save" disabled>Save recording</button>
   </form>
   <details id="bulk">
@@ -53,7 +52,6 @@ clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pr
       <p class="hint">The files are linked, not copied, so keep them where they are. The app never changes or deletes them.</p>
       <label for="folder">Folder</label>
       <div class="pick"><input id="folder" autocomplete="off" placeholder="C:\clips" required> <button type="button" class="quiet" data-browse="folder">Browse...</button></div>
-      <label class="check"><input type="checkbox" id="import-consent"> <span>Everyone in these recordings agrees, and so does a parent for each child.</span></label>
       <button type="submit" class="main" id="import">Add the folder</button>
       <div id="import-result" role="status"></div>
     </form>

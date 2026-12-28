@@ -44,14 +44,12 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--mood", required=True, help=f"{', '.join(DEFAULT_MOODS)}, or your own label")
     add.add_argument("--file", required=True, help="WAV, or any common format if ffmpeg is installed")
     add.add_argument("--text", required=True, help="the exact words spoken")
-    add.add_argument("--consent", action="store_true", help="confirm the speaker, and a parent for a minor, agrees")
 
     bulk = command("import", "link a whole folder of recordings listed in a CSV file", speaker=False)
     bulk.add_argument("--folder", required=True, help="folder holding the audio files and one CSV")
     bulk.add_argument("--csv", help="which CSV to use, if the folder has several or it is elsewhere")
     bulk.add_argument("--speaker", help="used where the CSV gives no speaker")
     bulk.add_argument("--mood", help="used where the CSV gives no mood")
-    bulk.add_argument("--consent", action="store_true", help="confirm every speaker, and a parent for a minor, agrees")
 
     link = command("link", "use the originals in a folder instead of the library's copies of them", speaker=False)
     link.add_argument("--folder", required=True, help="where the originals are; subfolders are included")
@@ -98,7 +96,6 @@ def build_parser() -> argparse.ArgumentParser:
     export = command("export", "write a labelled dataset into the data directory", speaker=False)
     export.add_argument("--speaker", action="append", help="repeat for several speakers (default: everyone)")
 
-    command("consent", "record that the speaker, and a parent for a minor, agrees")
     rename = command("rename-speaker", "rename a speaker, keeping their recordings")
     rename.add_argument("--to", required=True, help="new name")
     delete = command("delete-recording", "delete one recording", speaker=False)
@@ -133,18 +130,10 @@ def main(argv: Sequence[str] | None = None, *, backends: Iterable[VoiceBackend] 
 def _run(args: argparse.Namespace, service: VoiceService) -> None:
     library = service.library
     if args.command == "add":
-        recording = library.add_recording(args.speaker, args.mood, args.file, args.text, consent=args.consent)
+        recording = library.add_recording(args.speaker, args.mood, args.file, args.text)
         print(f"Added {recording.mood} recording {recording.id} for {recording.speaker} ({recording.duration:.1f}s).")
-        if not library.get_speaker(args.speaker).consent_at:
-            print(
-                f"note: consent is not recorded for {recording.speaker}. Once the speaker agrees (and a parent,"
-                " for a minor), run the consent command.",
-                file=sys.stderr,
-            )
     elif args.command == "import":
-        report = import_folder(
-            library, args.folder, args.csv, speaker=args.speaker, mood=args.mood, consent=args.consent
-        )
+        report = import_folder(library, args.folder, args.csv, speaker=args.speaker, mood=args.mood)
         print(f"Added {len(report.added)} recordings; {report.already_present} were already in the library.")
         for problem in report.problems:
             print(f"  line {problem.row}, {problem.file or '(no file)'}: {problem.reason}", file=sys.stderr)
@@ -200,8 +189,6 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
     elif args.command == "export":
         dataset = library.export_dataset(args.speaker)
         print(f"Exported {dataset.count} recordings to {dataset.path}")
-    elif args.command == "consent":
-        print(f"Consent recorded for {library.confirm_consent(args.speaker).name}.")
     elif args.command == "rename-speaker":
         print(f"Renamed to {library.rename_speaker(args.speaker, args.to).name}.")
     elif args.command == "delete-recording":

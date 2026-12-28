@@ -125,12 +125,10 @@ def test_manage_library_from_cli(run, library, make_wav, capsys):
     assert library.list_speakers() == []
 
 
-def test_consent_is_recorded(run, library, make_wav, capsys):
-    run("add", "--speaker", "Kevin", "--mood", "sad", "--file", make_wav("a.wav", 200), "--text", "Hi")
-    assert "consent" in capsys.readouterr().err
-    assert library.get_speaker("Kevin").consent_at is None
-    run("add", "--speaker", "Kevin", "--mood", "sad", "--file", make_wav("b.wav", 300), "--text", "Yo", "--consent")
-    assert library.get_speaker("Kevin").consent_at
+def test_no_permission_reminder_or_consent_command(run, make_wav, capsys):
+    assert "consent" not in build_parser().format_help().lower()
+    assert run("add", "--speaker", "Kevin", "--mood", "sad", "--file", make_wav("a.wav", 200), "--text", "Hi") == 0
+    assert capsys.readouterr().err == ""
 
 
 def test_train_on_a_range(run, make_wav, capsys):
