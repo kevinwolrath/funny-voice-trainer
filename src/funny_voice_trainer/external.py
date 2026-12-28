@@ -154,8 +154,12 @@ class ExternalBackend(VoiceBackend):
             else "Ready in seconds. Copies the voice from a few seconds of each mood, without training."
         ) + f" Licence: {engine.licence}."
 
+    @property
+    def installed(self) -> bool:
+        return self.worker.python.is_file()
+
     def check_ready(self) -> None:
-        if not self.worker.python.is_file():
+        if not self.installed:
             raise BackendUnavailable(f"{self.engine.title} is not installed. Run: engines\\setup.bat {self.engine.folder}")
 
     def train(self, job: TrainingJob, tune: Callable[[TrainingJob, list[dict], Path], dict] | None = None) -> TrainingResult:

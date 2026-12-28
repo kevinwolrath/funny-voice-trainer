@@ -56,6 +56,8 @@ class VoiceBackend(ABC):
     experimental: bool = False
     supports_speed: bool = False
     devices: Sequence[str] = ("local",)
+    installed: bool = True
+    """Whether the engine's own files are on this computer."""
 
     def check_ready(self) -> None:
         """Raise BackendUnavailable if dependencies or hardware are missing."""

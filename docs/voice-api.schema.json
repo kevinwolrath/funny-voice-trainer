@@ -1,0 +1,487 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:funny-voice-trainer:voice-api:1.0",
+  "$defs": {
+    "Capabilities": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "grammar_version": {
+          "title": "Grammar Version",
+          "type": "string"
+        },
+        "voice_id": {
+          "title": "Voice Id",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "engine": {
+          "$ref": "#/$defs/Engine"
+        },
+        "moods": {
+          "items": {
+            "$ref": "#/$defs/Mood"
+          },
+          "title": "Moods",
+          "type": "array"
+        },
+        "pace": {
+          "$ref": "#/$defs/Pace"
+        },
+        "sounds": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Sounds",
+          "type": "array"
+        },
+        "elongation": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Elongation",
+          "type": "array"
+        },
+        "pause": {
+          "$ref": "#/$defs/Pause"
+        }
+      },
+      "required": [
+        "schema_version",
+        "grammar_version",
+        "voice_id",
+        "version",
+        "engine",
+        "moods",
+        "pace",
+        "sounds",
+        "elongation",
+        "pause"
+      ],
+      "title": "Capabilities",
+      "type": "object"
+    },
+    "Engine": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "installed": {
+          "title": "Installed",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "installed"
+      ],
+      "title": "Engine",
+      "type": "object"
+    },
+    "Mood": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "description": "The exact label, to send as `mood`.",
+          "title": "Label",
+          "type": "string"
+        },
+        "tag": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What to write between < and > for this mood, or null if no tag can reach it.",
+          "title": "Tag"
+        }
+      },
+      "required": [
+        "label",
+        "tag"
+      ],
+      "title": "Mood",
+      "type": "object"
+    },
+    "Pace": {
+      "additionalProperties": false,
+      "properties": {
+        "supported": {
+          "title": "Supported",
+          "type": "boolean"
+        },
+        "tags": {
+          "additionalProperties": {
+            "type": "number"
+          },
+          "description": "Tag to speed, where 1 is natural. Empty if not supported.",
+          "title": "Tags",
+          "type": "object"
+        }
+      },
+      "required": [
+        "supported",
+        "tags"
+      ],
+      "title": "Pace",
+      "type": "object"
+    },
+    "Pause": {
+      "additionalProperties": false,
+      "properties": {
+        "tag": {
+          "title": "Tag",
+          "type": "string"
+        },
+        "default_seconds": {
+          "title": "Default Seconds",
+          "type": "number"
+        },
+        "max_seconds": {
+          "description": "For one tag, and for all pauses next to each other together.",
+          "title": "Max Seconds",
+          "type": "number"
+        },
+        "transition_gap_seconds": {
+          "description": "Default silence where mood or pace changes without a pause.",
+          "title": "Transition Gap Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "tag",
+        "default_seconds",
+        "max_seconds",
+        "transition_gap_seconds"
+      ],
+      "title": "Pause",
+      "type": "object"
+    },
+    "Segment": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "mood": {
+          "title": "Mood",
+          "type": "string"
+        },
+        "speed": {
+          "title": "Speed",
+          "type": "number"
+        },
+        "silence_before": {
+          "title": "Silence Before",
+          "type": "number"
+        },
+        "silence_after": {
+          "title": "Silence After",
+          "type": "number"
+        },
+        "explicit_pause": {
+          "description": "Whether silence_before comes from a pause tag rather than the transition gap.",
+          "title": "Explicit Pause",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "text",
+        "mood",
+        "speed",
+        "silence_before",
+        "silence_after",
+        "explicit_pause"
+      ],
+      "title": "Segment",
+      "type": "object"
+    },
+    "Speech": {
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "description": "Where to download the WAV, on the same address.",
+          "title": "Url",
+          "type": "string"
+        },
+        "seconds": {
+          "description": "How long it took to make.",
+          "title": "Seconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "url",
+        "seconds"
+      ],
+      "title": "Speech",
+      "type": "object"
+    },
+    "SpeechRequest": {
+      "properties": {
+        "mood": {
+          "description": "Used for words outside mood tags.",
+          "title": "Mood",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Default: the newest.",
+          "title": "Version"
+        },
+        "strict": {
+          "default": true,
+          "title": "Strict",
+          "type": "boolean"
+        },
+        "transition_gap": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transition Gap"
+        }
+      },
+      "required": [
+        "mood",
+        "text"
+      ],
+      "title": "SpeechRequest",
+      "type": "object"
+    },
+    "TagProblem": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "start": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "First character in the submitted text, counting Unicode code points from 0.",
+          "title": "Start"
+        },
+        "end": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The character after the last one.",
+          "title": "End"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "start",
+        "end"
+      ],
+      "title": "TagProblem",
+      "type": "object"
+    },
+    "Validation": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "grammar_version": {
+          "title": "Grammar Version",
+          "type": "string"
+        },
+        "voice_id": {
+          "title": "Voice Id",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "integer"
+        },
+        "strict": {
+          "title": "Strict",
+          "type": "boolean"
+        },
+        "valid": {
+          "title": "Valid",
+          "type": "boolean"
+        },
+        "problems": {
+          "items": {
+            "$ref": "#/$defs/TagProblem"
+          },
+          "title": "Problems",
+          "type": "array"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/Segment"
+          },
+          "title": "Segments",
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema_version",
+        "grammar_version",
+        "voice_id",
+        "version",
+        "strict",
+        "valid",
+        "problems",
+        "segments"
+      ],
+      "title": "Validation",
+      "type": "object"
+    },
+    "ValidationRequest": {
+      "properties": {
+        "mood": {
+          "description": "Used for words outside mood tags.",
+          "title": "Mood",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Default: the newest.",
+          "title": "Version"
+        },
+        "strict": {
+          "default": true,
+          "title": "Strict",
+          "type": "boolean"
+        },
+        "transition_gap": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transition Gap"
+        }
+      },
+      "required": [
+        "mood",
+        "text"
+      ],
+      "title": "ValidationRequest",
+      "type": "object"
+    },
+    "Voice": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Opaque identifier. Does not change when the voice is renamed.",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "versions": {
+          "items": {
+            "type": "integer"
+          },
+          "title": "Versions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "versions"
+      ],
+      "title": "Voice",
+      "type": "object"
+    },
+    "Voices": {
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "voices": {
+          "items": {
+            "$ref": "#/$defs/Voice"
+          },
+          "title": "Voices",
+          "type": "array"
+        }
+      },
+      "required": [
+        "schema_version",
+        "voices"
+      ],
+      "title": "Voices",
+      "type": "object"
+    }
+  },
+  "title": "Funny Voice Trainer voice API"
+}

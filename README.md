@@ -30,13 +30,13 @@ Tags in the text change how it is said. On the Speak page, select some words and
 
 | Tag | What it does |
 |---|---|
-| `<angry>...</angry>` | Says the words in that mood. Use any mood the voice was trained on. |
+| `<angry>...</angry>` | Says the words in that mood. Use any mood the voice was trained on. For a mood that is also a tag, such as one named "slow", write `<mood:slow>`. |
 | `<slow>...</slow>`, `<fast>...</fast>` | Changes the pace. F5-TTS voices only. Can share a tag with a mood: `<sad slow>`. |
 | `<long>so</long>` | Draws words out, by spelling them "sooooo". You can also type the extra letters yourself. |
-| `<pause>`, `<pause 2>` | Silence: 0.7 seconds, or the number you give, up to 10. |
+| `<pause>`, `<pause 2>` | Silence: 0.7 seconds, or the number you give, up to 10. Works at the start and end too. Pauses side by side add up, to at most 10. |
 | `<hmm>`, `<haha>`, `<ugh>`, `<sigh>` | Adds that sound, spelled out for the voice to say. |
 
-Words outside tags use the mood chosen on the page. A tag lasts until it is closed; `</>` closes the last one. The app says each part separately and joins them, so change mood or pace between phrases, not in the middle of one.
+Words outside tags use the mood chosen on the page. A tag lasts until it is closed; `</>` closes the last one. The app says each part separately and joins them with a gap of 0.2 seconds, so change mood or pace between phrases, not in the middle of one. The exact rules are in [docs/voice-api.md](docs/voice-api.md).
 
 Tags work best with F5-TTS voices. The sounds vary from take to take, so press **Make it talk** again if one comes out wrong; Fish Speech sometimes keeps going long after them.
 
@@ -139,6 +139,8 @@ service = VoiceService(library)
 service.train("Kevin", progress=print)
 wav_path = service.speak("Kevin", "angry", "Anything at all")
 ```
+
+Other programs can list voices, see what each can do, check tagged text without speaking it, and ask for speech, through the website, Python or the command line. See [docs/voice-api.md](docs/voice-api.md).
 
 Expected failures are subclasses of `VoiceError` with messages suitable for users.
 

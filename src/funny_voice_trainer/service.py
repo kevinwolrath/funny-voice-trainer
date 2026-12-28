@@ -7,16 +7,20 @@ import uuid
 import wave
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
+from dataclasses import asdict
 from pathlib import Path
 
+from . import tags
 from .audio import inspect_wav, join_wavs
 from .backends import SynthesisRequest, TrainingJob, VoiceBackend, default_backends
 from .config import DEFAULT_BUDGET_USD, max_budget_usd
 from .errors import ApprovalRequired, BackendError, BackendUnavailable, InvalidInput, NotFound, VoiceError
 from .library import Model, Speaker, VoiceLibrary, clean_mood, clean_text
-from .tags import split_line
+from .tags import TagError
 
 DEVICES = ("local", "runpod")
+API_VERSION = "1.0"
+"""Version of what voices(), capabilities() and validate() return; see docs/voice-api.md."""
 
 
 class VoiceService:
@@ -147,14 +151,19 @@ class VoiceService:
         *,
         version: int | None = None,
         overwrite: bool = False,
+        strict: bool = False,
+        transition_gap: float | None = None,
         progress: Callable[[str], None] = lambda message: None,
     ) -> Path:
         """Generate a WAV with the speaker's latest, or a chosen, model version.
 
         ``mood`` applies to words outside tags such as ``<angry>...</angry>``; see ``tags``.
+        ``strict`` refuses tags that would otherwise be guessed at. ``transition_gap`` is the
+        silence in seconds where mood or pace changes without a pause tag.
         """
         profile = self.library.get_speaker(speaker)
-        mood, text = clean_mood(mood), clean_text(text, "Text")
+        mood = clean_mood(mood)
+        clean_text(text, "Text")
         if output is not None:
             output = Path(output).resolve()
             if output.suffix.lower() != ".wav":
@@ -162,25 +171,14 @@ class VoiceService:
             if output.is_dir() or (output.exists() and not overwrite):
                 raise InvalidInput(f"The output already exists: {output}")
 
-        models = self.library.list_models(speaker)
-        if version is not None:
-            models = [model for model in models if model.version == version]
-        if not models:
-            wanted = "trained model" if version is None else f"model version {version}"
-            raise NotFound(f"{profile.name} has no {wanted}. Run train first.")
-        model = models[-1]
-        parts = split_line(text, mood)
-        for part in parts:
-            if part.mood not in model.moods:
-                raise InvalidInput(
-                    f'{profile.name}\'s model v{model.version} was not trained for mood "{part.mood}".'
-                    f" Available: {', '.join(model.moods) or 'none'}."
-                )
-        backend = next((b for b in self.backends if b.name == model.backend), None)
+        model = self._model(profile, version)
+        backend = self._engine_of(model)
+        line = self._parse(model, backend, mood, text, strict, transition_gap, f"{profile.name}'s model v{model.version}")
+        if line.problems:
+            raise TagError(line.problems)
         if not backend:
             raise BackendUnavailable(f'The "{model.backend}" engine needed by this model is not installed.')
-        if not backend.supports_speed and any(part.speed != 1 for part in parts):
-            raise InvalidInput(f"{backend.title or backend.name} cannot change pace. Use slow and fast with an F5-TTS voice.")
+        parts = line.parts
         backend.check_ready()
 
         with self.library.workspace() as work:
@@ -194,7 +192,7 @@ class VoiceService:
                         lambda message, where=where: progress(where + message),
                     ))
                     inspect_wav(piece)
-                join_wavs(pieces, [part.silence for part in parts], generated)
+                join_wavs(pieces, [part.silence for part in parts], generated, parts[-1].silence_after)
             except (wave.Error, EOFError, FileNotFoundError, InvalidInput) as error:
                 raise BackendError("Speech generation did not produce valid audio.") from error
             except VoiceError:
@@ -212,6 +210,104 @@ class VoiceService:
             finally:
                 partial.unlink(missing_ok=True)
         return output
+
+    def speak_as(self, voice_id: str, mood: str, text: str, output: str | Path | None = None, *, strict: bool = True, **options) -> Path:
+        """``speak`` for other programs: takes a voice's ID, and is strict about tags unless told otherwise."""
+        return self.speak(self._voice(voice_id).name, mood, text, output, strict=strict, **options)
+
+    def voices(self) -> dict:
+        """The voices that can speak, for other programs. Holds nothing about their recordings."""
+        found: dict[str, dict] = {}
+        for model in self.library.list_models():
+            voice = found.setdefault(model.speaker_id, {"id": model.speaker_id, "name": model.speaker, "versions": []})
+            voice["versions"].append(model.version)
+        return {"schema_version": API_VERSION, "voices": list(found.values())}
+
+    def capabilities(self, voice_id: str, version: int | None = None) -> dict:
+        """What one version of a voice, by default the newest, can be asked to do. Loads no model."""
+        model = self._model(self._voice(voice_id), version)
+        backend = self._engine_of(model)
+        paced = bool(backend and backend.supports_speed)
+        return {
+            "schema_version": API_VERSION,
+            "grammar_version": tags.GRAMMAR_VERSION,
+            "voice_id": model.speaker_id,
+            "version": model.version,
+            "engine": {
+                "id": model.backend,
+                "title": (backend and backend.title) or model.backend,
+                "installed": bool(backend and backend.installed),
+            },
+            "moods": [{"label": mood, "tag": tags.mood_tag(mood, model.moods)} for mood in model.moods],
+            "pace": {"supported": paced, "tags": dict(tags.PACES) if paced else {}},
+            "sounds": list(tags.SOUNDS),
+            "elongation": ["long"],
+            "pause": {
+                "tag": "pause",
+                "default_seconds": tags.PAUSE,
+                "max_seconds": tags.MAX_PAUSE,
+                "transition_gap_seconds": tags.TRANSITION_GAP,
+            },
+        }
+
+    def validate(
+        self, voice_id: str, mood: str, text: str, version: int | None = None, *, strict: bool = True, transition_gap: float | None = None
+    ) -> dict:
+        """Check tagged text exactly as ``speak`` would, without speaking, loading a model or keeping the text."""
+        model = self._model(self._voice(voice_id), version)
+        parts, problems = (), ()
+        try:
+            clean_mood(mood)
+            clean_text(text, "Text")
+        except InvalidInput as error:
+            problems = (tags.Problem("invalid_text", str(error)),)
+        else:
+            line = self._parse(model, self._engine_of(model), mood, text, strict, transition_gap)
+            parts, problems = line.parts, line.problems
+        return {
+            "schema_version": API_VERSION,
+            "grammar_version": tags.GRAMMAR_VERSION,
+            "voice_id": model.speaker_id,
+            "version": model.version,
+            "strict": strict,
+            "valid": not problems,
+            "problems": [asdict(problem) for problem in problems],
+            "segments": [] if problems else [
+                {
+                    "text": part.text, "mood": part.mood, "speed": part.speed, "silence_before": part.silence,
+                    "silence_after": part.silence_after, "explicit_pause": part.explicit_pause,
+                }
+                for part in parts
+            ],
+        }
+
+    def _voice(self, voice_id: str) -> Speaker:
+        for speaker in self.library.list_speakers():
+            if speaker.id == voice_id:
+                return speaker
+        raise NotFound("There is no voice with this ID.")
+
+    def _model(self, speaker: Speaker, version: int | None) -> Model:
+        models = self.library.list_models(speaker.name)
+        if version is not None:
+            models = [model for model in models if model.version == version]
+        if not models:
+            wanted = "trained model" if version is None else f"model version {version}"
+            raise NotFound(f"{speaker.name} has no {wanted}. Run train first.")
+        return models[-1]
+
+    def _engine_of(self, model: Model) -> VoiceBackend | None:
+        return next((b for b in self.backends if b.name == model.backend), None)
+
+    @staticmethod
+    def _parse(
+        model: Model, backend: VoiceBackend | None, mood: str, text: str, strict: bool, gap: float | None, voice: str = "This voice"
+    ) -> tags.Line:
+        return tags.parse(
+            text, mood, model.moods, strict=strict, supports_speed=bool(backend and backend.supports_speed),
+            transition_gap=tags.TRANSITION_GAP if gap is None else tags.check_gap(gap),
+            voice=voice, engine=(backend and backend.title) or model.backend,
+        )
 
     @staticmethod
     def _check_device(device: str, budget: float | None) -> float | None:

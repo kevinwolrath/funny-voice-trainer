@@ -186,7 +186,7 @@ function drawTags(model) {
   const pace = state.engines.find((e) => e.name === model.engine)?.supports_speed ? ["slow", "fast"] : [];
   const button = (name, wraps) => el("button", { type: "button", className: "quiet", textContent: `<${name}>`, onclick: () => addTag(name, wraps) });
   $("tags").replaceChildren(
-    ...[...model.moods, ...pace, "long"].map((name) => button(name, true)),
+    ...[...model.mood_tags.filter(Boolean), ...pace, "long"].map((name) => button(name, true)),
     ...["pause", ...state.sounds].map((name) => button(name, false)));
 }
 

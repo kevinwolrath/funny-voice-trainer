@@ -79,12 +79,23 @@ def _convert_with_soundfile(source: Path, target: Path) -> bool:
     return True
 
 
-def join_wavs(pieces: list[Path], silences: list[float], output: Path) -> None:
+def join_wavs(pieces: list[Path], silences: list[float], output: Path, silence_after: float = 0.0) -> None:
     """Join WAVs of the same format, each after its own number of seconds of silence."""
     with wave.open(str(output), "wb") as joined:
-        for i, (piece, silence) in enumerate(zip(pieces, silences)):
+        sound = None
+        for piece, silence in zip(pieces, silences, strict=True):
             with wave.open(str(piece), "rb") as part:
-                if i == 0:
-                    joined.setparams(part.getparams())
-                joined.writeframes(bytes(int(part.getframerate() * silence) * part.getsampwidth() * part.getnchannels()))
-                joined.writeframes(part.readframes(part.getnframes()))
+                params = part.getparams()
+                if sound is None:
+                    joined.setparams(params)
+                    sound = params[:3]
+                elif params[:3] != sound:  # Channels, sample size and rate.
+                    raise InvalidInput("The parts of the speech are in different audio formats.")
+                joined.writeframes(_silence(params, silence))
+                joined.writeframes(part.readframes(params.nframes))
+        joined.writeframes(_silence(params, silence_after))
+
+
+def _silence(params, seconds: float) -> bytes:
+    zero = b"\x80" if params.sampwidth == 1 else b"\0"  # 8-bit WAV samples are unsigned.
+    return zero * (round(params.framerate * seconds) * params.sampwidth * params.nchannels)

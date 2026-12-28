@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import api_schema
 from .audio import normalise_to_wav
 from .backends import VoiceBackend
 from .config import DEFAULT_BUDGET_USD, max_budget_usd
@@ -33,7 +34,7 @@ from .errors import (
 from .importer import import_folder
 from .library import VoiceLibrary
 from .service import VoiceService
-from .tags import SOUNDS
+from .tags import SOUNDS, TagError, mood_tag
 
 _STATIC = Path(__file__).parent / "static"
 _CHOOSE_FOLDER = """
@@ -45,7 +46,7 @@ root.attributes("-topmost", True)  # Or it could open behind the browser.
 print(filedialog.askdirectory(parent=root, title="Choose a folder", mustexist=True))
 """
 _LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
-_STATUS = {InvalidInput: 422, NotFound: 404, ConflictError: 409, ApprovalRequired: 403, BackendUnavailable: 503}
+_STATUS = {InvalidInput: 422, TagError: 422, NotFound: 404, ConflictError: 409, ApprovalRequired: 403, BackendUnavailable: 503}
 
 
 class TrainingRunner:
@@ -162,6 +163,8 @@ class SpeakRequest(SpeakerRequest):
     mood: str
     text: str
     version: int | None = None
+    strict: bool = False
+    transition_gap: float | None = None
 
 
 def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBackend] | None = None) -> FastAPI:
@@ -199,7 +202,8 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
 
     @app.exception_handler(VoiceError)
     async def voice_error(request: Request, error: VoiceError):
-        return JSONResponse({"error": str(error)}, _STATUS.get(type(error), 500))
+        problems = {"problems": [asdict(problem) for problem in error.problems]} if isinstance(error, TagError) else {}
+        return JSONResponse({"error": str(error), **problems}, _STATUS.get(type(error), 500))
 
     def engines() -> list[dict]:
         """Each speech engine once: SpeechT5 has one backend for this computer and one for RunPod."""
@@ -230,7 +234,10 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
                     for r in library.list_recordings(s.speaker.name)
                 ],
                 "models": [
-                    {"version": m.version, "engine": m.backend, "moods": m.moods, "device": m.device, "created_at": m.created_at}
+                    {
+                        "version": m.version, "engine": m.backend, "moods": m.moods, "device": m.device, "created_at": m.created_at,
+                        "mood_tags": [mood_tag(mood, m.moods) for mood in m.moods],
+                    }
                     for m in library.list_models(s.speaker.name)
                 ],
             }
@@ -371,19 +378,43 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
         runner.cancel()
         return {}
 
-    @app.post("/api/speak")
-    def speak(body: SpeakRequest):
+    def say(speak_with, voice: str, body: SpeakRequest | api_schema.SpeechRequest) -> dict:
         if runner.running("local"):
             raise ConflictError("The computer is busy training. Try again when it finishes.")
         started = time.monotonic()
         try:
-            path = service.speak(
-                body.speaker, body.mood, body.text, version=body.version,
+            path = speak_with(
+                voice, body.mood, body.text, version=body.version, strict=body.strict, transition_gap=body.transition_gap,
                 progress=lambda message: speaking.update(message=message),
             )
         finally:
             speaking["message"] = ""
         return {"url": f"/api/speech/{path.parent.name}/{path.stem}", "seconds": round(time.monotonic() - started, 1)}
+
+    @app.post("/api/speak")
+    def speak(body: SpeakRequest):
+        return say(service.speak, body.speaker, body)
+
+    # For other programs on this computer: see docs/voice-api.md.
+    @app.get("/api/voices", response_model=api_schema.Voices)
+    def voices():
+        return service.voices()
+
+    @app.get("/api/voices/schema")
+    def voice_schema():
+        return api_schema.json_schema()
+
+    @app.get("/api/voices/{voice_id}/capabilities", response_model=api_schema.Capabilities)
+    def capabilities(voice_id: str, version: int | None = None):
+        return service.capabilities(voice_id, version)
+
+    @app.post("/api/voices/{voice_id}/validate", response_model=api_schema.Validation)
+    def validate(voice_id: str, body: api_schema.ValidationRequest):
+        return service.validate(voice_id, **body.model_dump())
+
+    @app.post("/api/voices/{voice_id}/speech", response_model=api_schema.Speech)
+    def speech_by_id(voice_id: str, body: api_schema.SpeechRequest):
+        return say(service.speak_as, voice_id, body)
 
     @app.get("/api/speak/progress")
     def speak_progress():

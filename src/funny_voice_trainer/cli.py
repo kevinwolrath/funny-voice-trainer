@@ -13,8 +13,9 @@ from .errors import ApprovalRequired, BackendUnavailable, ConflictError, Invalid
 from .importer import import_folder
 from .library import DEFAULT_MOODS, VoiceLibrary
 from .service import DEVICES, VoiceService
+from .tags import TagError
 
-_EXIT_CODES = {InvalidInput: 2, ConflictError: 2, NotFound: 3, BackendUnavailable: 4, ApprovalRequired: 5}
+_EXIT_CODES = {InvalidInput: 2, TagError: 2, ConflictError: 2, NotFound: 3, BackendUnavailable: 4, ApprovalRequired: 5}
 
 
 def _range(value: str) -> tuple[int, int]:
@@ -82,6 +83,17 @@ def build_parser() -> argparse.ArgumentParser:
     speak.add_argument("--output", help="WAV file to write (default: a new file in the data directory)")
     speak.add_argument("--model-version", type=int, help="default: latest")
     speak.add_argument("--overwrite", action="store_true", help="replace an existing output file")
+    speak.add_argument("--strict", action="store_true", help="refuse unclosed, mismatched or misspelled tags instead of guessing")
+    speak.add_argument("--transition-gap", type=float, help="seconds of silence where mood or pace changes (default: 0.2)")
+
+    command("voices", "show the voices that can speak, as JSON", speaker=False)
+    able = command("capabilities", "show the moods, tags and limits of a voice, as JSON")
+    able.add_argument("--model-version", type=int, help="default: latest")
+    validate = command("validate", "check tagged text without saying it, as JSON; exits with 2 if it is not valid")
+    validate.add_argument("--mood", required=True)
+    validate.add_argument("--text", required=True)
+    validate.add_argument("--model-version", type=int, help="default: latest")
+    validate.add_argument("--forgiving", action="store_true", help="accept what speak accepts without --strict")
 
     export = command("export", "write a labelled dataset into the data directory", speaker=False)
     export.add_argument("--speaker", action="append", help="repeat for several speakers (default: everyone)")
@@ -172,9 +184,19 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
     elif args.command == "speak":
         output = service.speak(
             args.speaker, args.mood, args.text, args.output, version=args.model_version, overwrite=args.overwrite,
-            progress=_show_progress(),
+            strict=args.strict, transition_gap=args.transition_gap, progress=_show_progress(),
         )
         print(f"Saved {output}")
+    elif args.command == "voices":
+        print(json.dumps(service.voices(), indent=2))
+    elif args.command == "capabilities":
+        print(json.dumps(service.capabilities(library.get_speaker(args.speaker).id, args.model_version), indent=2))
+    elif args.command == "validate":
+        voice = library.get_speaker(args.speaker).id
+        result = service.validate(voice, args.mood, args.text, args.model_version, strict=not args.forgiving)
+        print(json.dumps(result, indent=2))
+        if not result["valid"]:
+            raise InvalidInput("The text cannot be spoken as written.")
     elif args.command == "export":
         dataset = library.export_dataset(args.speaker)
         print(f"Exported {dataset.count} recordings to {dataset.path}")

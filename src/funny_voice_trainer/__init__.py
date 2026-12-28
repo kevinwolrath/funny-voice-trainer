@@ -24,11 +24,14 @@ from .library import (
     SpeakerSummary,
     VoiceLibrary,
 )
-from .service import DEVICES, VoiceService
+from .service import API_VERSION, DEVICES, VoiceService
+from .tags import GRAMMAR_VERSION, Problem, TagError
 
 __all__ = [
+    "API_VERSION",
     "DEFAULT_MOODS",
     "DEVICES",
+    "GRAMMAR_VERSION",
     "ApprovalRequired",
     "BackendError",
     "BackendUnavailable",
@@ -40,11 +43,13 @@ __all__ = [
     "Model",
     "MoodStats",
     "NotFound",
+    "Problem",
     "Recording",
     "RowProblem",
     "Speaker",
     "SpeakerSummary",
     "SynthesisRequest",
+    "TagError",
     "TrainingCancelled",
     "TrainingJob",
     "TrainingResult",
