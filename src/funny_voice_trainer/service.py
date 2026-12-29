@@ -154,11 +154,13 @@ class VoiceService:
         strict: bool = False,
         transition_gap: float | None = None,
         progress: Callable[[str], None] = lambda message: None,
+        log: Callable[[str], None] = lambda message: None,
     ) -> Path:
         """Generate a WAV with the speaker's latest, or a chosen, model version.
 
         ``mood`` applies to words outside tags such as ``<angry>...</angry>``; see ``tags``.
-        ``strict`` refuses tags that would otherwise be guessed at. ``transition_gap`` is the
+        ``strict`` refuses tags that would otherwise be guessed at. Without it, a mood the voice
+        lacks becomes ``normal``, and ``log`` is told. ``transition_gap`` is the
         silence in seconds where mood or pace changes without a pause tag.
         """
         profile = self.library.get_speaker(speaker)
@@ -180,6 +182,8 @@ class VoiceService:
             raise BackendUnavailable(f'The "{model.backend}" engine needed by this model is not installed.')
         parts = line.parts
         backend.check_ready()
+        for note in line.notes:
+            log(note)
 
         with self.library.workspace() as work:
             generated = work / "speech.wav"

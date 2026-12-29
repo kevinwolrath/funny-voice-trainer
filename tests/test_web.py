@@ -116,8 +116,9 @@ def test_train_then_speak(client, backend, make_wav):
     assert backend.requests[-1].text == "I pooped my pants!"
     with wave.open(BytesIO(client.get(spoken.json()["url"]).content)) as wav:
         assert wav.getnframes() > 0
-    wrong = client.post("/api/speak", json={"speaker": "Uncle Bob", "mood": "sad", "text": "Hi"})
-    assert wrong.status_code == 422
+    assert spoken.json()["notes"] == []
+    missing = client.post("/api/speak", json={"speaker": "Uncle Bob", "mood": "sad", "text": "Hi"})
+    assert missing.status_code == 200 and '"sad"' in missing.json()["notes"][0]
 
 
 def test_delete_one_version_of_a_voice(client, library, make_wav):
@@ -398,4 +399,4 @@ def test_browser_flow(library, backend, make_wav, tmp_path, monkeypatch):
     assert (recorded.mood, uploaded.mood) == ("sarcastic", "grumpy robot")
     assert recorded.duration > 0.5
     assert [(r.mood, r.text) for r in library.list_recordings("Folder Fred")] == [("sad", "First"), ("happy", "Second")]
-    assert backend.requests[-1].text == "I pooped my pants!"
+    assert backend.requests[0].text == "I pooped my pants!"

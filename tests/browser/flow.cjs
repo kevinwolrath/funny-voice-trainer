@@ -94,6 +94,13 @@ async function open(args, permissions) {
   const [download] = await Promise.all([page.waitForEvent("download"), page.click("#download")]);
   assert.equal(download.suggestedFilename(), "Zoë the Great sarcastic.wav");
   await page.screenshot({ path: `${shots}/speak.png`, fullPage: true });
+  await page.fill("#speech", "Hello <spooky>there</>");
+  await page.click("#talk");
+  await page.locator("#spoken-notes").getByText('has no mood "spooky"').waitFor();
+  await page.click("#compare");
+  await page.locator("#comparison-list").getByText('has no mood "spooky"').waitFor();
+  await page.waitForSelector("#talk:not([disabled])");
+  await page.screenshot({ path: `${shots}/speak-missing-mood.png`, fullPage: true });
   await page.setViewportSize({ width: 360, height: 740 });
   for (const tab of ["record", "train", "speak"]) {
     await page.click(`#tab-${tab}`);

@@ -11,7 +11,8 @@ A tag lasts until it is closed, by its name or ``</>``, or the line ends. The li
 wherever mood or pace changes, each part is spoken separately, and the parts are joined.
 
 ``parse`` never speaks or loads anything. It is forgiving unless ``strict``, which also
-reports tags that would otherwise be guessed at or ignored.
+reports tags that would otherwise be guessed at or ignored. When forgiving, a mood the voice
+lacks is replaced by ``normal`` and listed in ``Line.notes``.
 """
 
 import math
@@ -25,6 +26,7 @@ from .library import clean_mood
 
 GRAMMAR_VERSION = "1.0"
 """Changes when text that is valid today would mean something else or stop being valid."""
+FALLBACK_MOOD = "normal"
 PACES = {"slow": 0.75, "fast": 1.3}
 SOUNDS = {"hmm": "Hmmmm...", "haha": "Ha ha ha ha!", "ugh": "Uuuugh!", "sigh": "Haaaah..."}
 PAUSE = 0.7
@@ -74,6 +76,8 @@ class Part:
 class Line:
     parts: tuple[Part, ...]
     problems: tuple[Problem, ...]
+    notes: tuple[str, ...] = ()
+    """What was replaced so that the line could still be spoken, for people to read."""
 
 
 @dataclass
@@ -131,6 +135,7 @@ def parse(
     """
     problems: dict[tuple, Problem] = {}
     parts: list[Part] = []
+    notes: dict[str, str] = {}
     position, piece = 0, ""
     waiting, pause_start, joined = 0.0, 0, False
 
@@ -152,16 +157,20 @@ def parse(
             span = spans[-1]
             for outer in spans:
                 outer.spoken = True
-            if not span.known:
+            said_mood = span.mood
+            if not span.known and (strict or not moods):
                 bad_mood(span)
+            elif not span.known:
+                said_mood = fallback
+                notes[span.mood] = f'{voice} has no mood "{span.mood}". Used "{fallback}" instead.'
             if span.speed != 1 and not supports_speed:
                 bad_pace(next(s for s in reversed(spans) if s.paced))
             last = parts[-1] if parts else None
-            if last and not waiting and (last.mood, last.speed) == (span.mood, span.speed):  # One phrase: no cut, no gap.
+            if last and not waiting and (last.mood, last.speed) == (said_mood, span.speed):  # One phrase: no cut, no gap.
                 space = " " if spaced or joined or words[0] not in ",.!?;:…)’”'\"" else ""
                 parts[-1] = replace(last, text=last.text + space + words)
             else:
-                parts.append(Part(words, span.mood, span.speed, waiting or (transition_gap if parts else 0.0), waiting > 0))
+                parts.append(Part(words, said_mood, span.speed, waiting or (transition_gap if parts else 0.0), waiting > 0))
             waiting, joined = 0.0, ends_spaced
         elif words and parts and not waiting:  # Punctuation after a closing tag belongs to the words before it.
             parts[-1] = replace(parts[-1], text=parts[-1].text + words)
@@ -171,6 +180,9 @@ def parse(
 
     default = _resolve(mood, moods, whole=True)
     spans = [_Span("", default.mood, 1.0, known=default.known)]
+    # A voice trained without "normal" uses the mood chosen for the line, or else its first one.
+    fallback = _resolve(FALLBACK_MOOD, moods, whole=True)
+    fallback = fallback.mood if fallback.known else default.mood if default.known else next(iter(moods or ()), "")
     if strict and not default.known:
         bad_mood(spans[0])
 
@@ -243,7 +255,7 @@ def parse(
     else:
         problem("no_words", "There are no words to say.")
     ordered = sorted(problems.values(), key=lambda p: (p.start is None, p.start or 0))
-    return Line(tuple(parts), tuple(ordered))
+    return Line(tuple(parts), tuple(ordered), tuple(notes.values()))
 
 
 def mood_tag(label: str, moods: Sequence[str]) -> str | None:

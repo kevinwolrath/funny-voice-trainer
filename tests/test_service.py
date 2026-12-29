@@ -177,8 +177,6 @@ def test_speech_rejects_bad_requests(service, tmp_path):
     service.train("Kevin")
     with pytest.raises(NotFound):
         service.speak("Nobody", "angry", "Hello")
-    with pytest.raises(InvalidInput, match="scared"):
-        service.speak("Kevin", "scared", "Hello")
     with pytest.raises(InvalidInput):
         service.speak("Kevin", "angry", "  ")
     with pytest.raises(InvalidInput):
@@ -237,6 +235,26 @@ def test_tags_change_mood_and_pace_within_a_line(service, backend):
     assert inspect_wav(output).duration == pytest.approx(5 * 0.1 + 4 * 0.2)
 
 
+def test_a_missing_mood_is_logged_and_said_as_normal(service, backend, make_wav):
+    """Owner revision 2026-12-29: do not stop for a mood the voice lacks."""
+    service.train("Kevin")
+    log = []
+    service.speak("Kevin", "angry", "Hello. <scared>Eek!</scared>", log=log.append)  # No "normal": the line's own mood.
+    service.speak("Kevin", "scared", "Hello", log=log.append)  # Nor that: the voice's first mood.
+    assert [(r.text, r.mood) for r in backend.requests] == [("Hello. Eek!", "angry"), ("Hello", "angry")]
+    assert len(log) == 2 and all('"scared"' in note and '"angry"' in note for note in log)
+
+    service.library.add_recording("Kevin", "normal", make_wav("normal.wav", 900), "Plain")
+    service.train("Kevin")
+    backend.requests.clear()
+    log.clear()
+    service.speak("Kevin", "angry", "Hello. <scared>Eek! <angry>Go!</> Run!</scared> <scared>Help!</>", log=log.append)
+    assert [(r.text, r.mood) for r in backend.requests] == [("Hello.", "angry"), ("Eek!", "normal"), ("Go!", "angry"), ("Run! Help!", "normal")]
+    assert len(log) == 1 and '"scared"' in log[0] and '"normal"' in log[0]
+    service.speak("Kevin", "angry", "Hello", log=log.append)
+    assert len(log) == 1
+
+
 def test_drawn_out_words_sounds_and_pauses(service, backend):
     service.train("Kevin")
     output = service.speak("Kevin", "angry", "<hmm> You're <long>so stupid</long>! <pause 1.5> <sarcastic>My, <Long>my</></sarcastic>! <pause><haha>")
@@ -249,7 +267,7 @@ def test_drawn_out_words_sounds_and_pauses(service, backend):
 def test_unusable_tags_are_explained_before_anything_is_said(service, backend):
     service.train("Kevin")
     with pytest.raises(InvalidInput, match='"scared".*Available: angry, sarcastic'):
-        service.speak("Kevin", "angry", "Hello. <scared>Eek!</scared>")
+        service.speak("Kevin", "angry", "Hello. <scared>Eek!</scared>", strict=True)
     with pytest.raises(InvalidInput, match="cannot change pace"):
         service.speak("Kevin", "angry", "<slow>Hello</slow>")
     with pytest.raises(InvalidInput, match="no words"):

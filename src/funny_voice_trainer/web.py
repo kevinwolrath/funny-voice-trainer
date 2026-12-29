@@ -367,14 +367,14 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
         runner.cancel()
         return {}
 
-    def say(speak_with, voice: str, body: SpeakRequest | api_schema.SpeechRequest) -> dict:
+    def say(speak_with, voice: str, body: SpeakRequest | api_schema.SpeechRequest, log=lambda message: None) -> dict:
         if runner.running("local"):
             raise ConflictError("The computer is busy training. Try again when it finishes.")
         started = time.monotonic()
         try:
             path = speak_with(
                 voice, body.mood, body.text, version=body.version, strict=body.strict, transition_gap=body.transition_gap,
-                progress=lambda message: speaking.update(message=message),
+                progress=lambda message: speaking.update(message=message), log=log,
             )
         finally:
             speaking["message"] = ""
@@ -382,7 +382,8 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
 
     @app.post("/api/speak")
     def speak(body: SpeakRequest):
-        return say(service.speak, body.speaker, body)
+        notes = []
+        return {**say(service.speak, body.speaker, body, notes.append), "notes": notes}
 
     # For other programs on this computer: see docs/voice-api.md.
     @app.get("/api/voices", response_model=api_schema.Voices)

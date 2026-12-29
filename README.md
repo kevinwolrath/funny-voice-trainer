@@ -30,7 +30,7 @@ Tags in the text change how it is said. On the Speak page, select some words and
 
 | Tag | What it does |
 |---|---|
-| `<angry>...</angry>` | Says the words in that mood. Use any mood the voice was trained on. For a mood that is also a tag, such as one named "slow", write `<mood:slow>`. |
+| `<angry>...</angry>` | Says the words in that mood. Use any mood the voice was trained on. If it lacks one, the app says so on screen and uses `normal`. For a mood that is also a tag, such as one named "slow", write `<mood:slow>`. |
 | `<slow>...</slow>`, `<fast>...</fast>` | Changes the pace. F5-TTS voices only. Can share a tag with a mood: `<sad slow>`. |
 | `<long>so</long>` | Draws words out, by spelling them "sooooo". You can also type the extra letters yourself. |
 | `<pause>`, `<pause 2>` | Silence: 0.7 seconds, or the number you give, up to 10. Works at the start and end too. Pauses side by side add up, to at most 10. |

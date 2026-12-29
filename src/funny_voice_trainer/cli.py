@@ -174,6 +174,7 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
         output = service.speak(
             args.speaker, args.mood, args.text, args.output, version=args.model_version, overwrite=args.overwrite,
             strict=args.strict, transition_gap=args.transition_gap, progress=_show_progress(),
+            log=lambda message: print(message, file=sys.stderr),
         )
         print(f"Saved {output}")
     elif args.command == "voices":

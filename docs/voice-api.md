@@ -104,7 +104,7 @@ The first three print JSON. `validate` exits with 0 if the text is valid and 2 i
 ## Tag grammar
 
 - A **tag** is `<name>`: a name of up to 61 characters that starts with a letter, with no space after `<`. Capitals and extra spaces do not matter.
-- A **mood** tag names one label of the voice version, including any spaces and commas. `<angry sad>` is one label, never two moods. A mood the version lacks is an error; nothing is used in its place.
+- A **mood** tag names one label of the voice version, including any spaces and commas. `<angry sad>` is one label, never two moods. In strict mode a mood the version lacks is an error. In forgiving mode `normal` is used in its place, or if the voice has no `normal`, the line's own mood, or else its first one. `segments` in a validation shows the mood used; the Speak page and command line say what was replaced.
 - A **pace** is `slow` or `fast`, on its own or with a mood: `<sad slow>`. Only some engines can change pace, and Qwen3-TTS cannot, so those tags are refused for its voices.
 - `<mood:label>` always means that label. Use it for a label that is also a tag (`<mood:slow>`), that contains a pace word, or that does not start with a letter. Everything after the colon is the label, so put pace in a tag around it.
 - A label containing a pace word works without the prefix, as in `<slow burn>`, unless the rest is also a mood. Then `<sad slow>` keeps its usual meaning, sad and slow.
@@ -119,6 +119,7 @@ Forgiving is what the Speak page and `speak` have always done. Strict is for tex
 
 | Code | Example |
 |---|---|
+| `unavailable_mood` | `<scared>Hi</>` (forgiving: said as `normal`) |
 | `unclosed_tag` | `<calm>Hi` (forgiving: closed at the end) |
 | `mismatched_closing_tag` | `<calm>Hi</sad>` (forgiving: closes the last tag) |
 | `orphan_closing_tag` | `Hi</calm>` (forgiving: ignored) |
@@ -128,7 +129,7 @@ Forgiving is what the Speak page and `speak` have always done. Strict is for tex
 | `empty_tag` | `<calm></calm>` (forgiving: ignored) |
 | `malformed_tag` | `<calm Hi`, `< calm>`, `<>` (forgiving: read aloud, except `<>`, which closes a tag) |
 
-Strict also checks moods and pace that no words use. Both refuse `unavailable_mood`, `unsupported_pace`, `invalid_pause`, `pause_too_long`, `invalid_long`, `no_words` and `invalid_text`. A `<` before a space or a number, as in `2 < 3`, is ordinary text in both.
+Strict also checks moods and pace that no words use. Both refuse `unsupported_pace`, `invalid_pause`, `pause_too_long`, `invalid_long`, `no_words` and `invalid_text`. A `<` before a space or a number, as in `2 < 3`, is ordinary text in both.
 
 ## Timing
 

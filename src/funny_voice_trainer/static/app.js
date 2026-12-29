@@ -623,7 +623,8 @@ $("speak-form").onsubmit = (event) => {
       const speaker = $("speak-speaker").value;
       const mood = document.querySelector("[name=speak-mood]:checked").value;
       const body = { speaker, mood, text: $("speech").value, version: Number($("speak-version").value) };
-      const { url } = await say(body, (message) => { $("talk").textContent = message; });
+      const { url, notes } = await say(body, (message) => { $("talk").textContent = message; });
+      $("spoken-notes").textContent = notes.join("\n");
       $("spoken").src = url;
       $("download").href = url;
       $("download").download = `${speaker} ${mood}.wav`;
@@ -654,13 +655,9 @@ $("compare").onclick = () => {
     $("talk").disabled = true;
     try {
       for (const { model, status, row } of rows) {
-        if (!model.moods.includes(mood)) {
-          status.textContent = "This voice doesn't have this mood.";
-          continue;
-        }
         try {
-          const { url, seconds: took } = await say({ speaker, mood, text, version: model.version }, (message) => { status.textContent = message; });
-          status.textContent = `Took ${took} seconds`;
+          const { url, seconds: took, notes } = await say({ speaker, mood, text, version: model.version }, (message) => { status.textContent = message; });
+          status.textContent = [`Took ${took} seconds`, ...notes].join("\n");
           row.append(el("audio", { controls: true, src: url }));
         } catch (error) {
           status.textContent = error.message;

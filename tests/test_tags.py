@@ -156,8 +156,8 @@ def test_req03_unsupported_effects_are_refused_before_synthesis(library, make_wa
     for strict in (False, True):
         with pytest.raises(InvalidInput, match="cannot change pace"):
             voices.speak("Robot", "calm", "First. <sad>Then <slow>this</slow></sad>", version=2, strict=strict)
-        with pytest.raises(InvalidInput, match='"sad"'):
-            voices.speak("Robot", "calm", "First. <sad>Then this</sad>", version=1, strict=strict)
+    with pytest.raises(InvalidInput, match='"sad"'):
+        voices.speak("Robot", "calm", "First. <sad>Then this</sad>", version=1, strict=True)
     assert plain.requests == [] and len(paced.requests) == 1
     voices.speak("Robot", "calm", "<hmm> <sad><long>so</long></sad> <pause 1> bye", version=2, strict=True)
     assert [(r.text, r.mood) for r in plain.requests] == [("Hmmmm...", "calm"), ("sooooo", "sad"), ("bye", "calm")]
