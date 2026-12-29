@@ -4,7 +4,7 @@ For programs that want to use trained voices: find out what a voice can do, chec
 
 Everything stays on this computer. The website only answers programs running on it. These answers never include recordings, their words, file locations or other details of a voice's training.
 
-API version **1.0**, tag grammar version **1.0**. The JSON schema is [voice-api.schema.json](voice-api.schema.json), also served at `/api/voices/schema`. New fields or a new meaning for existing tags change these versions.
+API version **1.1**, tag grammar version **1.0**. The JSON schema is [voice-api.schema.json](voice-api.schema.json), also served at `/api/voices/schema`. New fields or a new meaning for existing tags change these versions.
 
 ## Website
 
@@ -20,14 +20,14 @@ Start it with `python voice.py web --no-browser`.
 `GET /api/voices`:
 
 ```json
-{"schema_version": "1.0", "voices": [{"id": "0123456789abcdef0123456789abcdef", "name": "Test Robot", "versions": [1, 2]}]}
+{"schema_version": "1.1", "voices": [{"id": "0123456789abcdef0123456789abcdef", "name": "Test Robot", "versions": [1, 2]}]}
 ```
 
 `GET /api/voices/0123456789abcdef0123456789abcdef/capabilities`:
 
 ```json
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "grammar_version": "1.0",
   "voice_id": "0123456789abcdef0123456789abcdef",
   "version": 2,
@@ -52,7 +52,7 @@ A valid result lists the parts as they will be spoken:
 
 ```json
 {
-  "schema_version": "1.0", "grammar_version": "1.0", "voice_id": "0123456789abcdef0123456789abcdef", "version": 2,
+  "schema_version": "1.1", "grammar_version": "1.0", "voice_id": "0123456789abcdef0123456789abcdef", "version": 2,
   "strict": true, "valid": true, "problems": [],
   "segments": [
     {"text": "Hello.", "mood": "calm", "speed": 1.0, "silence_before": 0.0, "silence_after": 0.0, "explicit_pause": false},
@@ -65,13 +65,15 @@ Invalid text is still a normal answer (status 200), with every problem found. Fo
 
 ```json
 {
-  "schema_version": "1.0", "grammar_version": "1.0", "voice_id": "0123456789abcdef0123456789abcdef", "version": 2,
+  "schema_version": "1.1", "grammar_version": "1.0", "voice_id": "0123456789abcdef0123456789abcdef", "version": 2,
   "strict": true, "valid": false, "segments": [],
   "problems": [{"code": "unclosed_tag", "message": "Close this tag with </calm> or </>.", "start": 7, "end": 13}]
 }
 ```
 
 `start` and `end` count Unicode characters from 0 in the text you sent; `end` is the character after the last one. They are null when a problem is not about one place.
+
+`POST .../speech` also takes `take`, a whole number from 1 (the default) to 9999. The same request and take always sound the same, and one take covers the whole line. Use another number for another variation.
 
 `POST .../speech` answers with a `url` for the WAV on the same address. With text that is not valid it answers 422, with `error` and the same `problems`. An unknown voice or version gives 404, and a computer busy training gives 409.
 

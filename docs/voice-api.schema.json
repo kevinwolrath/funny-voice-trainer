@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:funny-voice-trainer:voice-api:1.0",
+  "$id": "urn:funny-voice-trainer:voice-api:1.1",
   "$defs": {
     "Capabilities": {
       "additionalProperties": false,
@@ -274,6 +274,12 @@
           ],
           "default": null,
           "title": "Transition Gap"
+        },
+        "take": {
+          "default": 1,
+          "description": "The same request and take always sound the same. Another number gives another variation.",
+          "title": "Take",
+          "type": "integer"
         }
       },
       "required": [

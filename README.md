@@ -38,7 +38,7 @@ Tags in the text change how it is said. On the Speak page, select some words and
 
 Words outside tags use the mood chosen on the page. A tag lasts until it is closed; `</>` closes the last one. The app says each part separately and joins them with a gap of 0.2 seconds, so change mood or pace between phrases, not in the middle of one. The exact rules are in [docs/voice-api.md](docs/voice-api.md).
 
-Tags work best with F5-TTS voices. The sounds vary from take to take, so press **Make it talk** again if one comes out wrong; Fish Speech sometimes keeps going long after them.
+Tags work best with F5-TTS voices. The same line always sounds the same; if something comes out wrong, change the **Take** number to hear it said another way; Fish Speech sometimes keeps going long after them.
 
 ### Add a whole folder
 

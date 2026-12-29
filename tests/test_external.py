@@ -75,6 +75,19 @@ def test_instant_copy_keeps_one_reference_per_mood(service):
     assert inspect_wav(service.speak("Kevin", "angry", "Hello")).sample_rate == 24000
 
 
+def test_nothing_is_random_unless_another_take_is_chosen(service, backends, monkeypatch):
+    """Owner request 2026-12-29: no hidden randomness; a variation is chosen, and covers the whole line."""
+    service.train("Kevin", engine="fake-clone")
+    seeds, real = [], backends[0].worker.request
+    monkeypatch.setattr(backends[0].worker, "request", lambda message, progress: (seeds.append(message["seed"]), real(message, progress))[1])
+    line = "One <angry>two</angry> three"
+    for take in ({}, {}, {"take": 2}):
+        service.speak("Kevin", "normal", line, **take)
+    assert seeds == [1] * 6 + [2] * 3
+    with pytest.raises(InvalidInput, match="take"):
+        service.speak("Kevin", "normal", line, take=0)
+
+
 def test_tuning_needs_enough_speech_and_reports_details(service, make_wav):
     with pytest.raises(InvalidInput, match="60 seconds"):
         service.train("Kevin", engine="fake-tuned")

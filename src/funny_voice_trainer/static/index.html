@@ -140,6 +140,8 @@ clip2.wav,3.1,"Pancakes, hooray!",happy,script,high pitch,effects,Kevin,0.91</pr
     <textarea id="speech" rows="3" required placeholder="Clean your bedroom!"></textarea>
     <p class="hint" id="tag-hint">Select some words, then press a tag to change how they are said.</p>
     <div id="tags" class="tags" role="group" aria-labelledby="tag-hint"></div>
+    <label for="take" class="small">Take (the same number always sounds the same; change it to hear the line said differently)</label>
+    <input id="take" type="number" min="1" max="9999" value="1" required>
     <button type="submit" class="main" id="talk">Make it talk</button>
     <button type="button" class="quiet" id="compare">Compare all engines saying this</button>
   </form>

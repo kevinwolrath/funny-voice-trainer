@@ -83,6 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
     speak.add_argument("--overwrite", action="store_true", help="replace an existing output file")
     speak.add_argument("--strict", action="store_true", help="refuse unclosed, mismatched or misspelled tags instead of guessing")
     speak.add_argument("--transition-gap", type=float, help="seconds of silence where mood or pace changes (default: 0.2)")
+    speak.add_argument("--take", type=int, default=1, help="another number says the same line differently (default: 1)")
 
     command("voices", "show the voices that can speak, as JSON", speaker=False)
     able = command("capabilities", "show the moods, tags and limits of a voice, as JSON")
@@ -173,7 +174,7 @@ def _run(args: argparse.Namespace, service: VoiceService) -> None:
     elif args.command == "speak":
         output = service.speak(
             args.speaker, args.mood, args.text, args.output, version=args.model_version, overwrite=args.overwrite,
-            strict=args.strict, transition_gap=args.transition_gap, progress=_show_progress(),
+            strict=args.strict, transition_gap=args.transition_gap, take=args.take, progress=_show_progress(),
             log=lambda message: print(message, file=sys.stderr),
         )
         print(f"Saved {output}")

@@ -70,14 +70,14 @@ def files(service):
 def test_req01_voices(client, service, voice):
     listed = client.get("/api/voices").json()
     assert listed == service.voices()
-    assert listed == {"schema_version": "1.0", "voices": [{"id": voice, "name": "Test Robot", "versions": [1, 2]}]}
+    assert listed == {"schema_version": "1.1", "voices": [{"id": voice, "name": "Test Robot", "versions": [1, 2]}]}
 
 
 def test_req01_capabilities_of_two_versions(client, service, voice):
     first, second = (client.get(f"/api/voices/{voice}/capabilities", params={"version": v}).json() for v in (1, 2))
     assert first == service.capabilities(voice, 1)
     assert client.get(f"/api/voices/{voice}/capabilities").json() == second  # The newest is the default.
-    assert (first["schema_version"], first["grammar_version"], first["voice_id"], first["version"]) == ("1.0", tags.GRAMMAR_VERSION, voice, 1)
+    assert (first["schema_version"], first["grammar_version"], first["voice_id"], first["version"]) == ("1.1", tags.GRAMMAR_VERSION, voice, 1)
     assert first["engine"] == {"id": "paced", "title": "Paced engine", "installed": True}
     assert second["engine"]["id"] == "plain"
     assert first["moods"] == [{"label": "calm", "tag": "calm"}]
@@ -149,7 +149,7 @@ def test_req03_valid_text(client, service, voice):
     result = client.post(f"/api/voices/{voice}/validate", json=body).json()
     assert result == service.validate(voice, **body)
     assert result == {
-        "schema_version": "1.0", "grammar_version": tags.GRAMMAR_VERSION, "voice_id": voice, "version": 2, "strict": True, "valid": True, "problems": [],
+        "schema_version": "1.1", "grammar_version": tags.GRAMMAR_VERSION, "voice_id": voice, "version": 2, "strict": True, "valid": True, "problems": [],
         "segments": [
             {"text": "Hi", "mood": "calm", "speed": 1.0, "silence_before": 0.0, "silence_after": 0.0, "explicit_pause": False},
             {"text": "there", "mood": "tired, but cheerful", "speed": 1.0, "silence_before": 0.2, "silence_after": 0.0, "explicit_pause": False},
@@ -248,7 +248,7 @@ def test_python_can_speak_by_voice_id(service, voice, tmp_path):
 def test_req04_schema_is_versioned_and_served(client):
     published = json.loads((ROOT / "docs" / "voice-api.schema.json").read_text(encoding="utf-8"))
     assert client.get("/api/voices/schema").json() == published
-    assert published["$id"].endswith("1.0") and {"Voices", "Capabilities", "Validation", "ValidationRequest", "SpeechRequest"} <= set(published["$defs"])
+    assert published["$id"].endswith("1.1") and {"Voices", "Capabilities", "Validation", "ValidationRequest", "SpeechRequest"} <= set(published["$defs"])
 
 
 def test_req04_command_line(service, voice, capsys):

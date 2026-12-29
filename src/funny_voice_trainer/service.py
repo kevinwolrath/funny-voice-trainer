@@ -18,8 +18,9 @@ from .errors import ApprovalRequired, BackendError, BackendUnavailable, InvalidI
 from .library import Model, Speaker, VoiceLibrary, clean_mood, clean_text
 from .tags import TagError
 
+MAX_TAKE = 9999
 DEVICES = ("local", "runpod")
-API_VERSION = "1.0"
+API_VERSION = "1.1"
 """Version of what voices(), capabilities() and validate() return; see docs/voice-api.md."""
 
 
@@ -153,6 +154,7 @@ class VoiceService:
         overwrite: bool = False,
         strict: bool = False,
         transition_gap: float | None = None,
+        take: int = 1,
         progress: Callable[[str], None] = lambda message: None,
         log: Callable[[str], None] = lambda message: None,
     ) -> Path:
@@ -161,8 +163,11 @@ class VoiceService:
         ``mood`` applies to words outside tags such as ``<angry>...</angry>``; see ``tags``.
         ``strict`` refuses tags that would otherwise be guessed at. Without it, a mood the voice
         lacks becomes ``normal``, and ``log`` is told. ``transition_gap`` is the
-        silence in seconds where mood or pace changes without a pause tag.
+        silence in seconds where mood or pace changes without a pause tag. The same line and
+        ``take`` always sound the same; another number gives another variation of the whole line.
         """
+        if not 1 <= take <= MAX_TAKE:
+            raise InvalidInput(f"The take must be from 1 to {MAX_TAKE}.")
         profile = self.library.get_speaker(speaker)
         mood = clean_mood(mood)
         clean_text(text, "Text")
@@ -193,7 +198,7 @@ class VoiceService:
                     where = f"Part {number} of {len(parts)}: " if len(parts) > 1 else ""
                     backend.synthesize(SynthesisRequest(
                         profile, part.mood, part.text, model.path, piece, part.speed,
-                        lambda message, where=where: progress(where + message),
+                        lambda message, where=where: progress(where + message), take,
                     ))
                     inspect_wav(piece)
                 join_wavs(pieces, [part.silence for part in parts], generated, parts[-1].silence_after)

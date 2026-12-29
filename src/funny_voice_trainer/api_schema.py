@@ -71,7 +71,7 @@ class ValidationRequest(BaseModel):
 
 
 class SpeechRequest(ValidationRequest):
-    pass
+    take: int = Field(1, description="The same request and take always sound the same. Another number gives another variation.")
 
 
 class TagProblem(_Strict):

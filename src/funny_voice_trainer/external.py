@@ -8,7 +8,6 @@ voices are also fine-tuned on all the recordings with the engine's official scri
 
 import json
 import queue
-import random
 import subprocess
 import tempfile
 import threading
@@ -199,7 +198,7 @@ class ExternalBackend(VoiceBackend):
         return self.worker.request({
             "action": "speak", "text": request.text, "mood": request.mood, "model": str(request.model_dir),
             "output": str(request.output_path), "speed": request.speed, "reference_text": reference["text"],
-            "seed": random.randrange(2**31),  # So that asking again gives another take.
+            "seed": request.take,  # Never random: the same line always sounds the same.
             "reference_audio": str(request.model_dir / "references" / reference["audio"]),
         }, request.progress)
 

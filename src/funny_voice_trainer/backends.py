@@ -45,6 +45,8 @@ class SynthesisRequest:
     """Pace, where 1 is natural. Only set for backends with ``supports_speed``."""
     progress: Callable[[str], None] = lambda message: None
     """Say what is happening. Never include the words being spoken."""
+    take: int = 1
+    """Which variation to make. The same request with the same take must give the same speech."""
 
 
 class VoiceBackend(ABC):

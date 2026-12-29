@@ -161,6 +161,7 @@ class SpeakRequest(SpeakerRequest):
     version: int | None = None
     strict: bool = False
     transition_gap: float | None = None
+    take: int = 1
 
 
 def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBackend] | None = None) -> FastAPI:
@@ -373,7 +374,7 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
         started = time.monotonic()
         try:
             path = speak_with(
-                voice, body.mood, body.text, version=body.version, strict=body.strict, transition_gap=body.transition_gap,
+                voice, body.mood, body.text, version=body.version, strict=body.strict, transition_gap=body.transition_gap, take=body.take,
                 progress=lambda message: speaking.update(message=message), log=log,
             )
         finally:

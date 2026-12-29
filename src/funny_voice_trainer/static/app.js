@@ -622,7 +622,7 @@ $("speak-form").onsubmit = (event) => {
     try {
       const speaker = $("speak-speaker").value;
       const mood = document.querySelector("[name=speak-mood]:checked").value;
-      const body = { speaker, mood, text: $("speech").value, version: Number($("speak-version").value) };
+      const body = { speaker, mood, text: $("speech").value, version: Number($("speak-version").value), take: Number($("take").value) };
       const { url, notes } = await say(body, (message) => { $("talk").textContent = message; });
       $("spoken-notes").textContent = notes.join("\n");
       $("spoken").src = url;
@@ -656,7 +656,7 @@ $("compare").onclick = () => {
     try {
       for (const { model, status, row } of rows) {
         try {
-          const { url, seconds: took, notes } = await say({ speaker, mood, text, version: model.version }, (message) => { status.textContent = message; });
+          const { url, seconds: took, notes } = await say({ speaker, mood, text, version: model.version, take: Number($("take").value) }, (message) => { status.textContent = message; });
           status.textContent = [`Took ${took} seconds`, ...notes].join("\n");
           row.append(el("audio", { controls: true, src: url }));
         } catch (error) {
