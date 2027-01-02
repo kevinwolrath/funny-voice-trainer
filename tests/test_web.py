@@ -400,3 +400,18 @@ def test_browser_flow(library, backend, make_wav, tmp_path, monkeypatch):
     assert recorded.duration > 0.5
     assert [(r.mood, r.text) for r in library.list_recordings("Folder Fred")] == [("sad", "First"), ("happy", "Second")]
     assert backend.requests[0].text == "I pooped my pants!"
+
+
+def test_a_busy_port_is_skipped_unless_it_was_asked_for():
+    import socket
+
+    from funny_voice_trainer.errors import ConflictError
+    from funny_voice_trainer.web import choose_port
+
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        taken = busy.getsockname()[1]
+        assert taken < choose_port(first=taken) < taken + 100
+        with pytest.raises(ConflictError, match="in use"):
+            choose_port(taken)

@@ -1,6 +1,7 @@
 """Local website over the shared library and service. Listens on this computer only."""
 
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -423,7 +424,33 @@ def create_app(library: VoiceLibrary | None = None, backends: Iterable[VoiceBack
     return app
 
 
-def serve(library: VoiceLibrary, port: int = 8000, open_browser: bool = True, backends=None) -> None:
+def _is_free(port: int) -> bool:
+    with socket.socket() as probe:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows could otherwise share a port that is in use.
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def choose_port(port: int | None = None, first: int = 8000) -> int:
+    """The port asked for, or else the first free one from 8000 up."""
+    if port is not None:
+        if not _is_free(port):
+            raise ConflictError(f"Port {port} is in use. Leave out --port to use a free one.")
+        return port
+    for candidate in range(first, first + 100):
+        if _is_free(candidate):
+            return candidate
+    raise ConflictError(f"Ports {first} to {first + 99} are all in use.")
+
+
+def serve(library: VoiceLibrary, port: int | None = None, open_browser: bool = True, backends=None) -> None:
+    port = choose_port(port)
     url = f"http://localhost:{port}"
     if open_browser:
         timer = threading.Timer(1.5, webbrowser.open, (url,))

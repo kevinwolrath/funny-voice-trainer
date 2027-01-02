@@ -8,7 +8,7 @@ Record your voice in different moods, train a computer voice on it, then make it
 2. On GitHub choose **Code > Download ZIP** and unzip it.
 3. Double-click `start.bat`. On Linux or Mac run `./start.sh`.
 
-The first start downloads about 3 GB. After that the website opens at http://localhost:8000. The first training run downloads the base speech model, about 700 MB. Everything afterwards works offline.
+The first start downloads about 3 GB. After that the website opens at http://localhost:8000, or the next free port if that one is in use. The first training run downloads the base speech model, about 700 MB. Everything afterwards works offline.
 
 An NVIDIA graphics card with about 8 GB of memory is recommended. If training says it is using the CPU, update the NVIDIA driver, delete `.venv` and start again.
 

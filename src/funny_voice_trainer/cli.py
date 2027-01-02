@@ -72,7 +72,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     web = command("web", "open the website on this computer", speaker=False)
-    web.add_argument("--port", type=int, default=8000)
+    web.add_argument("--port", type=int, help="default: 8000, or the next free port")
     web.add_argument("--no-browser", action="store_true", help="do not open a browser window")
 
     speak = command("speak", "say something new in a trained voice")

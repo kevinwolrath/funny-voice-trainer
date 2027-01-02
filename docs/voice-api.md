@@ -8,7 +8,7 @@ API version **1.1**, tag grammar version **1.0**. The JSON schema is [voice-api.
 
 ## Website
 
-Start it with `python voice.py web --no-browser`.
+Start it with `python voice.py web --no-browser`. It uses port 8000, or the next free port if that one is in use, and prints the address. Add `--port 8000` to stop with an error instead.
 
 | Request | What it does |
 |---|---|
